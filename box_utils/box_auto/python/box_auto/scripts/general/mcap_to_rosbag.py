@@ -14,6 +14,7 @@ from sensor_msgs.msg import CameraInfo
 import copy
 import subprocess
 from typing import Sequence, Union
+from box_auto.utils.stage_status import StageReport, run_stage
 
 MISSION_DATA = os.environ.get("MISSION_DATA", "/tmp_disk")
 
@@ -29,7 +30,7 @@ def shell_run(cmd: Union[str, Sequence[str]], cwd=None, env=None, time=True, con
         else:
             completed = subprocess.run(list(cmd), cwd=cwd, env=env_variables, shell=False)
     except Exception as e:
-        raise RuntimeError(f"{e} --- while executing {cmd}")
+        raise RuntimeError(f"{e} --- while executing {cmd}") from e
 
     if completed.returncode != 0:
         print()
@@ -191,7 +192,8 @@ def find_original_txt_and_parse(mission_root: str):
     return txt_path, timestamp_str, mission_name, file_text
 
 
-if __name__ == "__main__":
+def main(report=None):
+    report = report or StageReport("hdr_convert")
     # 1) Find and read the "__original__" txt file and extract vars
     marker = find_original_txt_and_parse(MISSION_DATA)
     original_timestamp = marker[1] if marker else None
@@ -202,9 +204,13 @@ if __name__ == "__main__":
     mcaps = [str(Path(p).parent) for p in glob.glob(f"{MISSION_DATA}/*/*.mcap", recursive=True)]
     mcaps = np.unique(np.array(mcaps)).tolist()
     print(f"Found {len(mcaps)} directories to process: \n {mcaps}")
+    if not mcaps:
+        raise FileNotFoundError(f"No HDR MCAP directories found under {MISSION_DATA}")
 
     conversion_inputs = {}
     for mcap in mcaps:
+        if not (Path(mcap) / "metadata.yaml").is_file():
+            raise FileNotFoundError(f"Missing MCAP metadata: {Path(mcap) / 'metadata.yaml'}")
         timestamp = Path(mcap).name.split("_jetson_hdr_")[0]
         camera_direction = mcap.split("_")[-1]
         if camera_direction not in {"front", "left", "right"}:
@@ -216,22 +222,26 @@ if __name__ == "__main__":
         conversion_inputs[converted_bag_path] = mcap
 
     for converted_bag_path, mcap in conversion_inputs.items():
+        downgraded_bag_path = str(converted_bag_path)[:-len("_raw.bag")] + ".bag"
+        if Path(downgraded_bag_path).exists():
+            # Skipping an existing file is not evidence that it is complete or valid.
+            report.skipped(f"Existing output retained without revalidation: {downgraded_bag_path}")
+            continue
         if not converted_bag_path.exists():
             cmd = ["rosbags-convert", mcap, "--dst", str(converted_bag_path)]
             print(cmd)
             shell_run(cmd, continue_on_error=False)
             print("Converted to ROS1 raw format, types are not yet converted.")
         else:
-            print(f"Skipping {mcap} conversion.")
+            report.warning(f"Reusing existing conversion intermediate: {converted_bag_path}")
 
-        downgraded_bag_path = str(converted_bag_path)[:-len("_raw.bag")] + ".bag"
-        if not Path(downgraded_bag_path).exists():
-            print("Downgrading CameraInfo to ROS1 format and saving")
-            downgrade_camerainfo_to_rosbag1(converted_bag_path, Path(downgraded_bag_path), True)
-        else:
-            print(f"Skipping {mcap} downgraded.")
+        print("Downgrading CameraInfo to ROS1 format and saving")
+        downgrade_camerainfo_to_rosbag1(converted_bag_path, Path(downgraded_bag_path), True)
+        report.output(downgraded_bag_path)
 
         # Remove intermediate artifacts
         os.remove(converted_bag_path)
 
-    print("All directories processed. Split bags are available in each directory.")
+
+if __name__ == "__main__":
+    raise SystemExit(run_stage("hdr_convert", main))

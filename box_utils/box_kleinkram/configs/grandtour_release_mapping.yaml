@@ -1,0 +1,462 @@
+# Published GrandTour topic/bag vocabulary, reviewed against topic_overview.
+# Snapshot source: spreadsheet 1mENfskg_jO_vJGFM5yonqPuf-wYUNmg26IPv3pOu3gg.
+# Current producer adaptations: plain-PNG ZED /compressed, SDK CameraInfo from
+# the same anonymized RGB bag, current _anon outputs, and optional radar.
+# No external sheet or mission UUID is needed to export with this mapping.
+schema_version: 1
+outputs:
+  # Heading: the Inertial Explorer TC attitude, valid where converged (tools: verify_ie_heading.py).
+  # odometry orientation = cpt7_imu in ENU (its +x is the robot's forward axis); raw orientation_hrp.x = IE Heading
+  # (deg, clockwise from north) with orientation_hrp_std.x its standard deviation. No separate HEADING2 output.
+  cpt7_ie_tc.bag:
+  - input: '*_cpt7_ie_tc.bag'
+    topic: /boxi/inertial_explorer/tc/cpt7_imu_acc_bias
+    type: geometry_msgs/Vector3Stamped
+    output_topic: /boxi/inertial_explorer/tc/cpt7_imu_acc_bias
+  - input: '*_cpt7_ie_tc.bag'
+    topic: /boxi/inertial_explorer/tc/cpt7_imu_gyro_drift
+    type: geometry_msgs/Vector3Stamped
+    output_topic: /boxi/inertial_explorer/tc/cpt7_imu_gyro_drift
+  - input: '*_cpt7_ie_tc.bag'
+    topic: /boxi/inertial_explorer/tc/odometry
+    type: nav_msgs/Odometry
+    output_topic: /boxi/inertial_explorer/tc/odometry
+  - input: '*_cpt7_ie_tc.bag'
+    topic: /boxi/inertial_explorer/tc/origin
+    type: gnss_msgs/GnssRaw
+    output_topic: /boxi/inertial_explorer/tc/origin
+  - input: '*_cpt7_ie_tc.bag'
+    topic: /boxi/inertial_explorer/tc/navsatfix
+    type: sensor_msgs/NavSatFix
+    output_topic: /boxi/inertial_explorer/tc/navsatfix
+  - input: '*_cpt7_ie_tc.bag'
+    topic: /boxi/inertial_explorer/tc/navsatfix_origin
+    type: sensor_msgs/NavSatFix
+    output_topic: /boxi/inertial_explorer/tc/navsatfix_origin
+  - input: '*_cpt7_ie_tc.bag'
+    topic: /boxi/inertial_explorer/tc/raw
+    type: gnss_msgs/GnssRaw
+    output_topic: /boxi/inertial_explorer/tc/raw
+  - input: '*_cpt7_ie_tc.bag'
+    topic: /tf
+    type: tf2_msgs/TFMessage
+    output_topic: /tf
+  cpt7_imu.bag:
+  - input: '*_cpt7_raw_intrinsics.bag'
+    topic: /gt_box/cpt7/offline_from_novatel_logs/imu
+    type: sensor_msgs/Imu
+    output_topic: /boxi/cpt7/imu
+  dlio.bag:
+  - input: '*_hesai_dlio.bag'
+    topic: /dlio/deskewed_point_cloud
+    type: sensor_msgs/PointCloud2
+    output_topic: /boxi/dlio/hesai_points_undistorted
+  - input: '*_hesai_dlio.bag'
+    topic: /dlio/lidar_map_odometry
+    type: nav_msgs/Odometry
+    output_topic: /boxi/dlio/lidar_map_odometry
+  - input: '*_hesai_dlio.bag'
+    topic: /tf
+    type: tf2_msgs/TFMessage
+    output_topic: /tf
+  adis.bag:
+  - input: '*_jetson_adis_intrinsics.bag'
+    topic: /gt_box/adis16475_node/imu
+    type: sensor_msgs/Imu
+    output_topic: /boxi/adis/imu
+  ap20_imu.bag:
+  - input: '*_jetson_ap20_intrinsics.bag'
+    topic: /gt_box/ap20/imu
+    type: sensor_msgs/Imu
+    output_topic: /boxi/ap20/imu
+  ap20_prism_position.bag:
+  - input: '*_jetson_ap20_robot.bag'
+    topic: /gt_box/ap20/prism_position
+    type: geometry_msgs/PointStamped
+    output_topic: /boxi/ap20/prism_position
+  hdr_front.bag:
+  - input: '*_jetson_hdr_front_anon.bag'
+    topic: /gt_box/hdr_front/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/hdr/front/camera_info
+    frame: hdr_front
+  - input: '*_jetson_hdr_front_anon.bag'
+    topic: /gt_box/hdr_front/image_raw/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/hdr/front/image_raw/compressed
+    frame: hdr_front
+  hdr_left.bag:
+  - input: '*_jetson_hdr_left_anon.bag'
+    topic: /gt_box/hdr_left/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/hdr/left/camera_info
+    frame: hdr_left
+  - input: '*_jetson_hdr_left_anon.bag'
+    topic: /gt_box/hdr_left/image_raw/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/hdr/left/image_raw/compressed
+    frame: hdr_left
+  hdr_right.bag:
+  - input: '*_jetson_hdr_right_anon.bag'
+    topic: /gt_box/hdr_right/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/hdr/right/camera_info
+    frame: hdr_right
+  - input: '*_jetson_hdr_right_anon.bag'
+    topic: /gt_box/hdr_right/image_raw/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/hdr/right/image_raw/compressed
+    frame: hdr_right
+  stim320_imu.bag:
+  - input: '*_jetson_stim.bag'
+    topic: /gt_box/stim320/acceletometer_temperature
+    type: sensor_msgs/Temperature
+    output_topic: /boxi/stim320/accelerometer_temperature
+  - input: '*_jetson_stim.bag'
+    topic: /gt_box/stim320/gyroscope_temperature
+    type: sensor_msgs/Temperature
+    output_topic: /boxi/stim320/gyroscope_temperature
+  - input: '*_jetson_stim_intrinsics.bag'
+    topic: /gt_box/stim320/imu
+    type: sensor_msgs/Imu
+    output_topic: /boxi/stim320/imu
+  # The ZED replay writes no IMU: the recorder's ZED sensor bag, time-corrected by zed_imu_time.py
+  # (merged/ZED_IMU_TIME.json; barometer in Pa). update_imu_intrinsics.py adds the IMU covariance and expresses IMU
+  # and magnetometer in zed2i_imu (the recorder's SDK axes are found from the data against the STIM/CPT7 and TF).
+  # Every frame here exists in the public TF; the barometer is a scalar, placed at zed2i_base.
+  zed2i_prop.bag:
+  - input: '*_jetson_zed_sensors_*fixed.bag'
+    topic: /gt_box/zed2i_recording_driver/baro
+    type: sensor_msgs/FluidPressure
+    output_topic: /boxi/zed2i/baro/pressure
+    frame: zed2i_base
+  - input: '*_jetson_zed_sensors_intrinsics.bag'
+    topic: /gt_box/zed2i_recording_driver/mag
+    type: sensor_msgs/MagneticField
+    output_topic: /boxi/zed2i/magnetic_field
+    frame: zed2i_imu
+  - input: '*_jetson_zed_sensors_intrinsics.bag'
+    topic: /gt_box/zed2i_recording_driver/imu
+    type: sensor_msgs/Imu
+    output_topic: /boxi/zed2i/imu
+    frame: zed2i_imu
+  zed2i_vio.bag:
+  - input: '*_jetson_zed2i_prop.bag'
+    topic: /boxi/zed2i/map_pose
+    type: geometry_msgs/PoseWithCovarianceStamped
+    output_topic: /boxi/zed2i_vio/map
+  - input: '*_jetson_zed2i_prop.bag'
+    topic: /boxi/zed2i/odom
+    type: nav_msgs/Odometry
+    output_topic: /boxi/zed2i_vio/odom
+  - input: '*_jetson_zed2i_tf.bag'
+    topic: /tf
+    type: tf2_msgs/TFMessage
+    output_topic: /tf
+  anymal_imu.bag:
+  - input: '*_lpc_anymal_imu.bag'
+    topic: /sensors/imu
+    type: sensor_msgs/Imu
+    output_topic: /anymal/imu
+    frame: anymal_imu
+  anymal_depth_cameras.bag:
+  - input: '*_lpc_depth_cameras.bag'
+    topic: /depth_camera_front_lower/depth/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /anymal/depth_camera/front_lower/depth/camera_info
+    frame: depth_camera_front_lower
+  - input: '*_lpc_depth_cameras.bag'
+    topic: /depth_camera_front_lower/depth/image_rect_raw
+    type: sensor_msgs/Image
+    output_topic: /anymal/depth_camera/front_lower/depth/image_rect_raw
+    frame: depth_camera_front_lower
+  - input: '*_lpc_depth_cameras.bag'
+    topic: /depth_camera_front_upper/depth/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /anymal/depth_camera/front_upper/depth/camera_info
+    frame: depth_camera_front_upper
+  - input: '*_lpc_depth_cameras.bag'
+    topic: /depth_camera_front_upper/depth/image_rect_raw
+    type: sensor_msgs/Image
+    output_topic: /anymal/depth_camera/front_upper/depth/image_rect_raw
+    frame: depth_camera_front_upper
+  - input: '*_lpc_depth_cameras.bag'
+    topic: /depth_camera_rear_lower/depth/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /anymal/depth_camera/rear_lower/depth/camera_info
+    frame: depth_camera_rear_lower
+  - input: '*_lpc_depth_cameras.bag'
+    topic: /depth_camera_rear_lower/depth/image_rect_raw
+    type: sensor_msgs/Image
+    output_topic: /anymal/depth_camera/rear_lower/depth/image_rect_raw
+    frame: depth_camera_rear_lower
+  - input: '*_lpc_depth_cameras.bag'
+    topic: /depth_camera_rear_upper/depth/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /anymal/depth_camera/rear_upper/depth/camera_info
+    frame: depth_camera_rear_upper
+  - input: '*_lpc_depth_cameras.bag'
+    topic: /depth_camera_rear_upper/depth/image_rect_raw
+    type: sensor_msgs/Image
+    output_topic: /anymal/depth_camera/rear_upper/depth/image_rect_raw
+    frame: depth_camera_rear_upper
+  - input: '*_npc_depth_cameras.bag'
+    topic: /depth_camera_left/depth/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /anymal/depth_camera/left/depth/camera_info
+    frame: depth_camera_left
+  - input: '*_npc_depth_cameras.bag'
+    topic: /depth_camera_left/depth/image_rect_raw
+    type: sensor_msgs/Image
+    output_topic: /anymal/depth_camera/left/depth/image_rect_raw
+    frame: depth_camera_left
+  - input: '*_npc_depth_cameras.bag'
+    topic: /depth_camera_right/depth/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /anymal/depth_camera/right/depth/camera_info
+    frame: depth_camera_right
+  - input: '*_npc_depth_cameras.bag'
+    topic: /depth_camera_right/depth/image_rect_raw
+    type: sensor_msgs/Image
+    output_topic: /anymal/depth_camera/right/depth/image_rect_raw
+    frame: depth_camera_right
+  anymal_state.bag:
+  - input: '*_lpc_general.bag'
+    topic: /anymal_low_level_controller/actuator_readings
+    type: series_elastic_actuator_msgs/SeActuatorReadings
+    output_topic: /anymal/actuator_readings
+  - input: '*_lpc_general.bag'
+    topic: /pdb/battery_state
+    type: pdb_msgs/BatteryState
+    output_topic: /anymal/battery_state
+  - input: '*_lpc_state_estimator.bag'
+    topic: /state_estimator/anymal_state
+    type: anymal_msgs/AnymalState
+    output_topic: /anymal/state_estimator/anymal_state
+  - input: '*_lpc_state_estimator.bag'
+    topic: /state_estimator/odometry
+    type: nav_msgs/Odometry
+    output_topic: /anymal/state_estimator/odometry
+  - input: '*_lpc_state_estimator.bag'
+    topic: /state_estimator/pose_in_odom
+    type: geometry_msgs/PoseWithCovarianceStamped
+    output_topic: /anymal/state_estimator/pose
+  anymal_command.bag:
+  - input: '*_lpc_general.bag'
+    topic: /twist_mux/twist
+    type: geometry_msgs/TwistStamped
+    output_topic: /anymal/twist_command
+  anymal_elevation.bag:
+  - input: '*_npc_elevation_mapping.bag'
+    topic: /near_field_mapping/elevation_map
+    type: grid_map_msgs/GridMap
+    output_topic: /anymal/near_field_mapping/elevation_map
+  anymal_velodyne_packets.bag:
+  - input: '*_npc_velodyne.bag'
+    topic: /lidar/packets
+    type: any_velodyne_msgs/VelodyneScan
+    output_topic: /anymal/velodyne/packets
+    frame: velodyne_lidar
+  anymal_velodyne.bag:
+  - input: '*_npc_velodyne_ready.bag'
+    topic: /anymal/velodyne/points
+    type: sensor_msgs/PointCloud2
+    output_topic: /anymal/velodyne/points
+    frame: velodyne_lidar
+  anymal_velodyne_undist.bag:
+  - input: '*_npc_velodyne_ready.bag'
+    topic: /anymal/velodyne/points_undistorted
+    type: sensor_msgs/PointCloud2
+    output_topic: /anymal/velodyne/points_undistorted
+    frame: velodyne_lidar
+  alphasense.bag:
+  - input: '*_nuc_alphasense_anon.bag'
+    topic: /gt_box/alphasense_driver_node/cam1/color/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/alphasense/front_center/camera_info
+    frame: alphasense_front_center
+  - input: '*_nuc_alphasense_anon.bag'
+    topic: /gt_box/alphasense_driver_node/cam2/color/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/alphasense/front_right/camera_info
+    frame: alphasense_front_right
+  - input: '*_nuc_alphasense_anon.bag'
+    topic: /gt_box/alphasense_driver_node/cam3/color/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/alphasense/front_left/camera_info
+    frame: alphasense_front_left
+  - input: '*_nuc_alphasense_anon.bag'
+    topic: /gt_box/alphasense_driver_node/cam4/color/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/alphasense/left/camera_info
+    frame: alphasense_left
+  - input: '*_nuc_alphasense_anon.bag'
+    topic: /gt_box/alphasense_driver_node/cam5/color/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/alphasense/right/camera_info
+    frame: alphasense_right
+  - input: '*_nuc_alphasense_anon.bag'
+    topic: /gt_box/alphasense_driver_node/cam1/color_corrected/image/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/alphasense/front_center/image_raw/compressed
+    frame: alphasense_front_center
+  - input: '*_nuc_alphasense_anon.bag'
+    topic: /gt_box/alphasense_driver_node/cam2/color_corrected/image/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/alphasense/front_right/image_raw/compressed
+    frame: alphasense_front_right
+  - input: '*_nuc_alphasense_anon.bag'
+    topic: /gt_box/alphasense_driver_node/cam3/color_corrected/image/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/alphasense/front_left/image_raw/compressed
+    frame: alphasense_front_left
+  - input: '*_nuc_alphasense_anon.bag'
+    topic: /gt_box/alphasense_driver_node/cam4/color_corrected/image/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/alphasense/left/image_raw/compressed
+    frame: alphasense_left
+  - input: '*_nuc_alphasense_anon.bag'
+    topic: /gt_box/alphasense_driver_node/cam5/color_corrected/image/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/alphasense/right/image_raw/compressed
+    frame: alphasense_right
+  alphasense_imu.bag:
+  - input: '*_nuc_alphasense_intrinsics.bag'
+    topic: /gt_box/alphasense_driver_node/imu
+    type: sensor_msgs/Imu
+    output_topic: /boxi/alphasense/imu
+    frame: alphasense_imu
+  hesai_packets.bag:
+  - input: '*_nuc_hesai.bag'
+    topic: /gt_box/hesai/packets
+    type: hesai_ros_driver/UdpFrame
+    output_topic: /boxi/hesai/packets
+  hesai.bag:
+  - input: '*_nuc_hesai_ready.bag'
+    topic: /gt_box/hesai/points
+    type: sensor_msgs/PointCloud2
+    output_topic: /boxi/hesai/points
+  - input: '*_nuc_hesai_ready.bag'
+    topic: /gt_box/hesai/range_image
+    type: sensor_msgs/Image
+    output_topic: /boxi/hesai/range_image
+  - input: '*_nuc_hesai_ready.bag'
+    topic: /gt_box/hesai/intensity_image
+    type: sensor_msgs/Image
+    output_topic: /boxi/hesai/intensity_image
+  hesai_undist.bag:
+  - input: '*_nuc_hesai_undist.bag'
+    topic: /gt_box/hesai/points_undistorted
+    type: sensor_msgs/PointCloud2
+    output_topic: /boxi/hesai/points_undistorted
+  livox.bag:
+  - input: '*_nuc_livox_ready.bag'
+    topic: /gt_box/livox/lidar
+    type: sensor_msgs/PointCloud2
+    output_topic: /boxi/livox/points
+  livox_undist.bag:
+  - input: '*_nuc_livox_undist.bag'
+    topic: /gt_box/livox/lidar_undistorted
+    type: sensor_msgs/PointCloud2
+    output_topic: /boxi/livox/points_undistorted
+  livox_imu.bag:
+  - input: '*_nuc_livox_intrinsics.bag'
+    topic: /gt_box/livox/imu_si_compliant
+    type: sensor_msgs/Imu
+    output_topic: /boxi/livox/imu
+  tf_minimal.bag:
+  - input: '*_tf_minimal.bag'
+    topic: /tf_static
+    type: tf2_msgs/TFMessage
+    output_topic: /tf_static
+  - input: '*_tf_minimal.bag'
+    topic: /tf
+    type: tf2_msgs/TFMessage
+    output_topic: /tf
+  - input: '*_tf_minimal.bag'
+    topic: /boxi/postprocessing/radar_calibration
+    type: std_msgs/String
+    output_topic: /boxi/postprocessing/radar_calibration
+    when: radar
+  tf_model.bag:
+  - input: '*_tf_model.bag'
+    topic: /tf_static
+    type: tf2_msgs/TFMessage
+    output_topic: /tf_static
+  - input: '*_tf_model.bag'
+    topic: /tf
+    type: tf2_msgs/TFMessage
+    output_topic: /tf
+  - input: '*_tf_model.bag'
+    topic: /boxi/postprocessing/radar_calibration
+    type: std_msgs/String
+    output_topic: /boxi/postprocessing/radar_calibration
+    when: radar
+  # ZED: rotated upright at replay (exact flip before the single encode) with public frames and the SDK CameraInfo
+  # rotated with the pixels (camera/zed2i.py, utils/zed_calibration.py). zed2i_right is the physical left camera,
+  # which the depth belongs to. zed_mounted copies the pixels unchanged and checks provenance and frames.
+  zed2i_images.bag:
+  - input: '*_jetson_zed2i_images_anon.bag'
+    topic: /boxi/zed2i/right/image_raw/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/zed2i/right/image_raw/compressed
+    frame: zed2i_right
+    camera_transform: zed_mounted
+    numeric_image: false
+  - input: '*_jetson_zed2i_images_anon.bag'
+    topic: /boxi/zed2i/left/image_raw/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/zed2i/left/image_raw/compressed
+    frame: zed2i_left
+    camera_transform: zed_mounted
+    numeric_image: false
+  - input: '*_jetson_zed2i_images_anon.bag'
+    topic: /boxi/zed2i/right/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/zed2i/right/camera_info
+    frame: zed2i_right
+    camera_transform: zed_mounted
+  - input: '*_jetson_zed2i_images_anon.bag'
+    topic: /boxi/zed2i/left/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/zed2i/left/camera_info
+    frame: zed2i_left
+    camera_transform: zed_mounted
+  zed2i_depth.bag:
+  - input: '*_jetson_zed2i_depth.bag'
+    topic: /boxi/zed2i/confidence/image_raw/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/zed2i/confidence/image_raw/compressed
+    frame: zed2i_right
+    camera_transform: zed_mounted
+    numeric_image: true
+  - input: '*_jetson_zed2i_depth.bag'
+    topic: /boxi/zed2i/depth/camera_info
+    type: sensor_msgs/CameraInfo
+    output_topic: /boxi/zed2i/depth/camera_info
+    frame: zed2i_right
+    camera_transform: zed_mounted
+  - input: '*_jetson_zed2i_depth.bag'
+    topic: /boxi/zed2i/depth/image_raw/compressed
+    type: sensor_msgs/CompressedImage
+    output_topic: /boxi/zed2i/depth/image_raw/compressed
+    frame: zed2i_right
+    camera_transform: zed_mounted
+    numeric_image: true
+  radar.bag:  # stamps corrected by the installation's measured time offset (calibration/radar_time.py)
+  - input: '*_nuc_radar_timefixed.bag'
+    topic: /ti_mmwave/radar_scan_pcl_0
+    type: sensor_msgs/PointCloud2
+    output_topic: /boxi/radar/points
+    frame: ti_mmwave_0
+    when: radar
+# Non-bag release files, copied next to the bags as <mission_id>_<name>; the RINEX observations are cut to the release
+# interval like the bags. Raw CPT7 GNSS (cpt7/export_gnss_raw.py): uncorrected 1 Hz observations and the broadcast
+# ephemerides the receiver decoded.
+files:
+  cpt7_gnss_raw.obs:
+    input: '*_cpt7_gnss_raw.obs'
+    kind: rinex_obs
+  cpt7_gnss_raw.nav:
+    input: '*_cpt7_gnss_raw.nav'
+    kind: copy

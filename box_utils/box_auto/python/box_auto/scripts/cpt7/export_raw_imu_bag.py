@@ -17,6 +17,9 @@ import pandas as pd
 import rosbag
 from box_auto.utils import MISSION_DATA
 from boxi import ColorLogger
+from box_auto.utils.cpt7_time import (
+    find_reference_bags, resolve_time_convention, validate_raw_imu_reference,
+)
 
 try:
     import tf.transformations as tft
@@ -94,8 +97,17 @@ def invert_transform(R: np.ndarray, t: np.ndarray) -> Tuple[np.ndarray, np.ndarr
     return R_inv, t_inv
 
 
+class TimeMismatch(RuntimeError):
+    """The Livox and CPT7 IMU times barely overlap: the CPT7 time is wrong (an error, unlike a failed preview)."""
+
+
+def visible_rawimusx(root):
+    """Every RAWIMUSX.ASCII under root outside hidden folders (.superseded/ keeps a re-run stage's earlier files)."""
+    return sorted(p for p in Path(root).rglob("*RAWIMUSX.ASCII") if not any(part.startswith(".") for part in p.relative_to(root).parts))
+
+
 def find_single_rawimusx_ascii(root: Path) -> Path:
-    files = [p for p in root.rglob("*RAWIMUSX.ASCII")]
+    files = visible_rawimusx(root)
     if len(files) == 0:
         raise FileNotFoundError(f"No RAWIMUSX.ASCII found in: {root}")
     if len(files) > 1:
@@ -135,13 +147,16 @@ class RAWIMUDataParser:
     def __init__(self, output_imu_msg_name: str, utc_offset=DEFAULT_UTC_OFFSET, *, logger=None):
         self.logger = logger if logger is not None else logging.getLogger(__name__)
 
-        # Preserve the established GPS - 18 s conversion by default.
+        # This low-level parser converts the explicitly selected time convention.
+        # The CLI resolves it from recorded TIME/CORRIMU evidence before calling
+        # this class: normally -18, or +18 for the verified historical indoor
+        # 36-second discrepancy. UTC INVALID alone never selects that correction.
         # If an independent clock reference confirms that a particular recording
         # needs an ADDITIONAL +37 s, explicitly pass --utc-offset 19 (or
         # utc_offset=19.0 here): -18 + 37 = +19. This shifts BOTH message-header
         # and bag-record timestamps by +37 s. The option replaces the GPS offset;
         # it is not an extra delta, so --utc-offset 37 would be incorrect.
-        # Never apply this recording-specific adjustment automatically.
+        # The automatic resolver never selects that additional +37 s adjustment.
         self.expected_utc_offset = float(utc_offset)
         if not np.isfinite(self.expected_utc_offset):
             raise ValueError("UTC offset must be finite")
@@ -178,7 +193,7 @@ class RAWIMUDataParser:
 
         start_time = as_utc_str_from_ros_time(self.ros_times[0])
         end_time = as_utc_str_from_ros_time(self.ros_times[-1])
-        self.logger.info(f"[convert] CPT7 RAWIMU time span (UTC): {start_time} -> {end_time}")
+        self.logger.info(f"[convert] CPT7 RAWIMU time span (mission clock): {start_time} -> {end_time}")
 
         self.reference_logfile_name = str(Path(path).stem)
         return True
@@ -380,15 +395,14 @@ def choose_random_overlap_window(
     ov0 = max(tL0, tC0)
     ov1 = min(tL1, tC1)
     if ov1 <= ov0:
-        raise RuntimeError(f"No time overlap: livox [{tL0},{tL1}] vs cpt7 [{tC0},{tC1}]")
+        raise TimeMismatch(f"No time overlap: livox [{tL0},{tL1}] vs cpt7 [{tC0},{tC1}]")
 
     ov_len = ov1 - ov0
     seed_used = int(seed) & 0xFFFFFFFF
     rng = np.random.default_rng(seed_used)
 
-    if ov_len < window_s:
-        logger.warning(f"[plot] Overlap only {ov_len:.3f}s (< {window_s}s). Plotting full overlap.")
-        return ov0, ov1, seed_used
+    if ov_len < window_s:  # whole recordings that overlap by seconds: the CPT7 time is off
+        raise TimeMismatch(f"Livox and CPT7 IMU overlap only {ov_len:.3f} s: livox [{tL0},{tL1}] vs cpt7 [{tC0},{tC1}]")
 
     # Original behavior if no constraint provided
     if cpt7_gyr_amp is None or min_mean_gyro is None:
@@ -1039,18 +1053,29 @@ def exit_guard(code: int) -> None:
     os._exit(code)
 
 
-def convert_all_rawimu(root, logger, utc_offset=DEFAULT_UTC_OFFSET):
+def convert_all_rawimu(root, logger, utc_offset=None, reference_bags=None):
     """Legacy --all writes each ASCII's bag alongside it for move_cpt7_files.py."""
-    inputs = sorted(Path(root).rglob("*RAWIMUSX.ASCII"))
+    inputs = visible_rawimusx(root)
     if not inputs:
         raise FileNotFoundError(f"No RAWIMUSX.ASCII files in {root}")
     outputs = [source.with_name(source.name.split(".")[0] + ".bag") for source in inputs]
     if len(set(outputs)) != len(outputs):
         raise ValueError("Multiple RAWIMU inputs resolve to the same output bag")
     for source, output in zip(inputs, outputs):
-        converter = RAWIMUDataParser(CPT7_TOPIC_DEFAULT, utc_offset=utc_offset, logger=logger)
-        if not converter.process_imu_data(str(source)) or not converter.write_to_rosbag(str(output)):
+        # A batch can contain several missions. Resolve each source locally;
+        # never reuse one indoor correction across unrelated recordings.
+        refs = reference_bags
+        if utc_offset is None and refs is None:
+            refs = find_reference_bags(source.parent)
+        convention = resolve_time_convention(refs or (), utc_offset=utc_offset)
+        converter = RAWIMUDataParser(CPT7_TOPIC_DEFAULT, utc_offset=convention.gps_to_mission_seconds, logger=logger)
+        if not converter.process_imu_data(str(source)):
             raise RuntimeError(f"RAWIMU conversion failed: {source}")
+        if utc_offset is None:
+            convention.evidence["raw_imu_crosscheck"] = validate_raw_imu_reference(converter, refs)
+        if not converter.write_to_rosbag(str(output)):
+            raise RuntimeError(f"RAWIMU conversion failed: {source}")
+        convention.write_report(output.with_suffix(".time.json"))
     return outputs
 
 
@@ -1072,14 +1097,17 @@ def main() -> None:
         "--all", action="store_true", help="Convert every ASCII beside its source (legacy batch workflow)"
     )
     parser.add_argument("--mission-data", type=Path, default=Path(MISSION_DATA))
+    parser.add_argument("--reference-bag", type=Path, action="append",
+                        help="Original CPT7 live bag; repeat for splits. Default: discover in mission directory")
     parser.add_argument(
         "--utc-offset",
         type=float,
-        default=DEFAULT_UTC_OFFSET,
-        help="Seconds added to GPS time (default: -18); explicitly selecting 19 adds 37 s relative to the default",
+        default=None,
+        help="Verified manual GPS-to-mission offset; default: infer from recorded TIME/CORRIMU. "
+             "-18 is normal GPS-to-UTC; +18 adds the legacy indoor 36 s; +19 adds 37 s",
     )
     args = parser.parse_args()
-    if not -86400 < args.utc_offset < 86400:
+    if args.utc_offset is not None and not -86400 < args.utc_offset < 86400:
         parser.error("--utc-offset must be finite and within one day")
     if args.all and (args.skip_convert or args.output_bag or args.write_transformed_bag):
         parser.error("--all cannot be combined with single-output/verification options")
@@ -1088,12 +1116,8 @@ def main() -> None:
 
     root = args.mission_data
     logger.info(f"[main] MISSION_DATA: {root}")
-    logger.warning(
-        "[convert] Using explicit time convention: GPS + %.6f s; verify against an independent UTC reference",
-        args.utc_offset,
-    )
     if args.all:
-        convert_all_rawimu(root, logger, args.utc_offset)
+        convert_all_rawimu(root, logger, args.utc_offset, args.reference_bag)
         raise SystemExit(0)
 
     livox_bag = None
@@ -1127,17 +1151,30 @@ def main() -> None:
 
         logger.info(f"[main] Found RAWIMUSX ASCII: {rawimu_ascii}")
 
+        references = args.reference_bag
+        if args.utc_offset is None and references is None:
+            references = find_reference_bags(root)
+        convention = resolve_time_convention(references or (), utc_offset=args.utc_offset)
+        if cpt7_bag_out.resolve() in {p.resolve() for p in [rawimu_ascii, *(references or [])]}:
+            raise ValueError("CPT7 output must not replace an input/reference file")
+        logger.info("[convert] GPS %+.6f s; %s; absolute UTC verified: %s",
+                    convention.gps_to_mission_seconds, convention.source, convention.absolute_utc_verified)
+
         imu_data_parser = RAWIMUDataParser(
-            logger=logger, output_imu_msg_name=CPT7_TOPIC_DEFAULT, utc_offset=args.utc_offset
+            logger=logger, output_imu_msg_name=CPT7_TOPIC_DEFAULT, utc_offset=convention.gps_to_mission_seconds
         )
 
         if not imu_data_parser.process_imu_data(str(rawimu_ascii)):
             logger.error("[main] Conversion failed while processing RAWIMUSX ASCII.")
             raise SystemExit(3)
 
+        if args.utc_offset is None:
+            convention.evidence["raw_imu_crosscheck"] = validate_raw_imu_reference(imu_data_parser, references)
+
         if not imu_data_parser.write_to_rosbag(str(cpt7_bag_out)):
             logger.error("[main] Conversion failed while writing CPT7 bag.")
             raise SystemExit(3)
+        convention.write_report(cpt7_bag_out.with_suffix(".time.json"))
 
     if args.skip_verify:
         logger.info("[main] skip_verify set; exiting after conversion.")
@@ -1162,9 +1199,11 @@ def main() -> None:
             out_frame_id="cpt7_imu",
             max_msgs=max_msgs,
         )
-    except Exception as e:
+    except TimeMismatch as e:
         logger.error(f"[main] Verification failed: {e}")
         raise SystemExit(4) from e
+    except Exception as e:  # the CPT7 bag is written and its time checked; only the preview plots are missing
+        print(f"[NOTE] Livox/CPT7 preview plots not made ({type(e).__name__}: {e}); the CPT7 IMU bag is complete", flush=True)
 
     logger.info("[main] Done.")
     raise SystemExit(0)

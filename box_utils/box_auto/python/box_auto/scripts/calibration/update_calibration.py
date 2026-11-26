@@ -213,9 +213,18 @@ def update_camera_info_inplace(calibration: Dict[str, Any], resolved_bags: Dict[
 
 
 if __name__ == "__main__":
+    import argparse
+
+    # --part tf: only the static TF (tf_static, tf_static_start_end; needs only the Livox bag for the mission's span), so
+    # the IMU, lidar and DLIO stages need not wait for the camera bags. --part cameras: only the camera intrinsics written
+    # into the HDR and Alphasense colour bags. Default: both, as before (the ledger runs them as two stages).
+    parser = argparse.ArgumentParser(description="Box calibration of the mission's date: static TF and camera intrinsics")
+    parser.add_argument("--part", choices=("tf", "cameras", "all"), default="all")
+    part = parser.parse_args().part
+
     # Pre-check: all expected target bags must exist locally (in the current directory).
-    resolved_bags = check_expected_bags_present(CAMERA_INFO_PATTERNS, Path(MISSION_DATA))
-    if not resolved_bags:
+    resolved_bags = check_expected_bags_present(CAMERA_INFO_PATTERNS, Path(MISSION_DATA)) if part != "tf" else {}
+    if part != "tf" and not resolved_bags:
         print("\033[91m[ERROR] Required camera bags are missing or ambiguous — cannot continue.\033[0m")
         raise SystemExit(1)
 
@@ -246,7 +255,9 @@ if __name__ == "__main__":
     print("Closest date: %s to reference date: %s" % (best_date, reference_date))
 
     # Step 3: Update tf_static
-    update_tf_static(calibration["tf_static"])
+    if part in ("tf", "all"):
+        update_tf_static(calibration["tf_static"])
 
     # Step 4: Update camera intrinsics IN-PLACE in the original bags
-    update_camera_info_inplace(calibration, resolved_bags)
+    if part in ("cameras", "all"):
+        update_camera_info_inplace(calibration, resolved_bags)

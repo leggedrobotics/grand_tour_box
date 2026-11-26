@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 
 import os
+from pathlib import Path
+import subprocess
 import rosbag
-from time import sleep
-from box_auto.utils import get_bag, upload_bag, kill_roscore, WS
+from box_auto.utils import get_bag, upload_bag
+from box_auto.utils.atomic_file import atomic_output
+from box_auto.utils.ros_session import private_ros_session
 import tf
 from geometry_msgs.msg import TransformStamped, Quaternion
 from tf2_msgs.msg import TFMessage
 import copy
 from tqdm import tqdm
 import numpy as np
-
-PRE = f"source /opt/ros/noetic/setup.bash; source {WS}/devel/setup.bash;"
 
 
 def launch_undistorter(
@@ -27,31 +28,46 @@ def launch_undistorter(
     target_frame,
     unified_undistortion,
 ):
-    os.environ["ROS_MASTER_URI"] = "http://localhost:11311"
-    kill_roscore()
-
-    os.system("bash -c '" + PRE + "roscore&' ")
-    sleep(1)
-    command = (
-        f"bash -c '"
-        f"{PRE} "
-        f"roslaunch pointcloud_undistortion undistort_pointcloud.launch "
-        f"run_camera_sync:={run_camera_sync} "
-        f"lidar_bag_path:={input_rosbag_path} "
-        f"image_bag_path:={input_image_path} "
-        f"input_image_topic:={input_image_topic} "
-        f"trajectory_bag_path:={input_trajectory_bag_path} "
-        f"tf_static_bag_path:={input_tf_static_bag_path} "
-        f"output_bag_path:={output_bag_path} "
-        f"lidar_topic:={pcd_topic_in} "
-        f"child_frame:={child_frame} "
-        f"unified_undistortion:={unified_undistortion} "
-        f"target_frame:={target_frame}'"
-    )
-    os.system(command)
-    sleep(5)
-
-    upload_bag(output_bag_path)
+    output_bag_path = Path(output_bag_path)
+    if os.path.lexists(output_bag_path):
+        raise FileExistsError(output_bag_path)
+    inputs = [input_rosbag_path, input_trajectory_bag_path, input_tf_static_bag_path]
+    if run_camera_sync:
+        inputs.append(input_image_path)
+    for path in inputs:
+        if not path or not Path(path).is_file():
+            raise FileNotFoundError(str(path))
+    with rosbag.Bag(str(input_rosbag_path), "r") as bag:
+        topics = bag.get_type_and_topic_info().topics
+        if pcd_topic_in not in topics or topics[pcd_topic_in].msg_type != "sensor_msgs/PointCloud2":
+            raise ValueError("Missing PointCloud2 input topic: " + pcd_topic_in)
+    with atomic_output(output_bag_path, overwrite=False) as pending:
+        parameters = dict(
+            run_camera_sync=str(run_camera_sync).lower(),
+            lidar_bag_path=input_rosbag_path,
+            image_bag_path=input_image_path or "",
+            input_image_topic=input_image_topic,
+            trajectory_bag_path=input_trajectory_bag_path,
+            tf_static_bag_path=input_tf_static_bag_path,
+            output_bag_path=pending,
+            lidar_topic=pcd_topic_in,
+            child_frame=child_frame,
+            unified_undistortion=str(unified_undistortion).lower(),
+            target_frame=target_frame,
+        )
+        with private_ros_session() as environment:
+            subprocess.run(
+                ["roslaunch", "pointcloud_undistortion", "undistort_pointcloud.launch"]
+                + [key + ":=" + str(value) for key, value in parameters.items()],
+                env=environment,
+                check=True,
+            )
+        # roslaunch may return zero after a required node fails. Require actual
+        # undistorted clouds before exposing the output to subsequent stages.
+        with rosbag.Bag(str(pending), "r") as bag:
+            if not bag.get_message_count(topic_filters=[pcd_topic_in + "_undistorted"]):
+                raise ValueError("Undistortion produced no point clouds")
+    upload_bag(str(output_bag_path))
 
 
 def switch_tf(exists_skip=False):
@@ -136,21 +152,6 @@ if __name__ == "__main__":
         print("No static tf bag found. Using minimal tf bag instead.")
         input_tf_static_path = get_bag("*_tf_static.bag")
 
-    # Remove existing undistorted bags if they exist
-    try:
-        existing_hesai_undist = get_bag("*_hesai_undist.bag")
-        print(f"Removing existing hesai undistorted bag: {existing_hesai_undist}")
-        os.remove(existing_hesai_undist)
-    except:
-        pass
-
-    try:
-        existing_livox_undist = get_bag("*_livox_undist.bag")
-        print(f"Removing existing livox undistorted bag: {existing_livox_undist}")
-        os.remove(existing_livox_undist)
-    except:
-        pass
-
     # Filtered Hesai bag
     run_camera_sync = True  # Set to False if you want to use the existing camera sync
     input_image_path = get_bag("*_nuc_alphasense_color.bag")
@@ -176,10 +177,13 @@ if __name__ == "__main__":
     input_livox_bag_path = get_bag("*_nuc_livox_ready.bag")
     output_livox_bag_path = input_livox_bag_path.replace("_nuc_livox_ready.bag", "_nuc_livox_undist.bag")
     launch_undistorter(
-        input_livox_bag_path,
-        input_trajectory_bag_path,
-        input_tf_static_path,
-        output_livox_bag_path,
+        run_camera_sync=run_camera_sync,
+        input_image_path=input_image_path,
+        input_image_topic=input_image_topic,
+        input_rosbag_path=input_livox_bag_path,
+        input_trajectory_bag_path=input_trajectory_bag_path,
+        input_tf_static_bag_path=input_tf_static_path,
+        output_bag_path=output_livox_bag_path,
         pcd_topic_in="/gt_box/livox/lidar",
         child_frame="base",  # Used if not unified
         target_frame="odom",
@@ -199,4 +203,3 @@ if __name__ == "__main__":
     #     target_frame="odom",
     #     unified_undistortion=is_unified,
     # )
-    kill_roscore()

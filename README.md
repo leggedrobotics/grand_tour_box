@@ -26,6 +26,16 @@ Getting Started
 
 This repository contains all drivers, real-time software, and post-processing tools required to operate Boxi, our multi-modal autonomy payload.
 
+For public TF post-processing, set `robot_type` (currently `anymal`) and `radar` in
+[`postprocessing.yaml`](postprocessing.yaml). See the
+[dataset settings instructions](box_utils/box_auto/compose/README.md#dataset-settings)
+for per-dataset configuration and command-line overrides.
+
+For dataset processing, follow the ordered
+[RAW-to-RELEASE runbook](box_utils/box_kleinkram/configs/RAW_TO_RELEASE.md).
+It lists commands, input/output bags, validation steps and remaining manual
+prerequisites for the Chiyun Boxi/radar example.
+
 * 📖 More information, including setup instructions, will be available in the [Wiki](https://github.com/leggedrobotics/grand_tour_box/wiki) (🚧 under construction).
 * 📦 The **GrandTour Dataset**, collected using Boxi, is available at: [https://grand-tour.leggedrobotics.com/](https://grand-tour.leggedrobotics.com/)
 * 📄 The **GrandTour Dataset preprint** is available on arXiv: [https://arxiv.org/abs/2602.18164](https://arxiv.org/abs/2602.18164)

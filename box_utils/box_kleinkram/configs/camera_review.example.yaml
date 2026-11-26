@@ -1,0 +1,12 @@
+# Copy outside the repository and fill only after reviewing the full output bag.
+# Add an entry for every anonymized camera bag. Hash the exact file being exported.
+schema_version: 1
+bags:
+  2026-01-19-10-04-30_jetson_zed2i_images_anon.bag:
+    sha256: null
+    reviewed: false
+    reviewer: null
+    reviewed_at: null  # ISO-8601 with timezone, for example 2026-11-02T12:00:00Z.
+    topics:
+      - /boxi/zed2i/left/image_raw/compressed
+      - /boxi/zed2i/right/image_raw/compressed

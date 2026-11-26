@@ -132,7 +132,8 @@ class ActuatorReadingsTopic(Topic):
 
 
 @dataclass
-class BatteryStateTopic(Topic): ...
+class BatteryStateTopic(Topic):
+    number_of_cells: int
 
 
 @dataclass
@@ -203,26 +204,29 @@ def _build_actuator_readings_topics_attributes(
     }
 
 
-def _build_battery_state_topics_attributes(
-    battery_state_topics: Sequence[BatteryStateTopic],
-) -> TopicRegistry:
-    topic_tp = {
+def _build_battery_state_single_topic_attributes(topic_desc: BatteryStateTopic) -> AttributeTypes:
+    return {
         "is_connected": ArrayType(tuple(), np.uint8),
         "cell_temperature": ArrayType(tuple(), np.float32),
         "fet_temperature": ArrayType(tuple(), np.float32),
         "bms_temperature": ArrayType(tuple(), np.float32),
         "voltage": ArrayType(tuple(), np.float32),
+        "cell_voltage_imbalance": ArrayType(tuple(), np.float32),
+        "cell_voltages": ArrayType((topic_desc.number_of_cells,), np.float32),
         "current": ArrayType(tuple(), np.float32),
         "state_of_charge": ArrayType(tuple(), np.float32),
         "humidity": ArrayType(tuple(), np.float32),
         "pressure": ArrayType(tuple(), np.float32),
         "status": ArrayType(tuple(), np.uint8),
-        "health_status": ArrayType(tuple(), np.uint8),
         "battery_status": ArrayType(tuple(), np.uint16),
         "safety_status": ArrayType(tuple(), np.uint32),
     }
 
-    return {topic.alias: (topic_tp.copy(), topic) for topic in battery_state_topics}
+
+def _build_battery_state_topics_attributes(
+    battery_state_topics: Sequence[BatteryStateTopic],
+) -> TopicRegistry:
+    return {topic.alias: (_build_battery_state_single_topic_attributes(topic), topic) for topic in battery_state_topics}
 
 
 def _build_gnss_raw_topics_attributes(

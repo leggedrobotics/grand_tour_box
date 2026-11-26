@@ -1,0 +1,16 @@
+# Match the Python 3.8 versions used for the local processing review.
+numpy==1.24.4
+rosbags==0.9.23
+tqdm==4.67.1
+sortedcontainers==2.4.0
+# Imported by the shared utils module even in local mode. No login is performed.
+kleinkram==0.57.0
+PyGithub==2.5.0
+# Focal's apt pyOpenSSL 19 is incompatible with pip's newer cryptography.
+# Keep both together so the shared cloud utility imports also work in local mode.
+pyOpenSSL==24.3.0
+cryptography==44.0.3
+# Match the urllib3 version pulled by boto3 instead of importing Focal's requests.
+requests==2.32.4
+# Read native ROS2 MCAP records and CRCs without converting datasets.
+mcap==1.2.2

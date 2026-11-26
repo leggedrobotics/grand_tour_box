@@ -402,7 +402,7 @@ def blur_and_annotate_image(
 
 
 # Shared bag writing preserves image encoding and publishes completed outputs atomically.
-from bag_anonymization import process_bag
+from bag_anonymization import process_bag, inference_flip_for_bag
 
 
 def _to_uint8_for_visualization(img: np.ndarray) -> np.ndarray:
@@ -630,6 +630,7 @@ def anonymize_image_topics_in_bagfile(
     flip_images_for_inference: bool = False,
     head: Optional[int] = None,
 ) -> None:
+    flip_images_for_inference = inference_flip_for_bag(input_path, image_topics, flip_images_for_inference)
     def should_visualize(index):
         return (
             visualization_state.mode != VisualizationMode.NONE

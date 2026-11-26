@@ -1,0 +1,39 @@
+# Local release profile for the 19 January 2026 Boxi/radar recording.
+# Mission prefix is UTC. Null bounds retain every sample; no GNSS offset is applied.
+# ANYmal robot bags and GNSS trajectories are absent in this indoor recording.
+# Radar is selected separately by postprocessing.yaml (shipped default: false).
+# camera_review must point to a hash-bound review of the anonymized camera bags.
+# Heading is the Inertial Explorer TC attitude (cpt7_ie_tc.bag); indoors there is none.
+schema_version: 1
+mission_id: 2026-01-19-10-04-30
+source_recording: chiyun_radar_test_hall_long_REAL
+mapping: grandtour_release_mapping.yaml
+start_time: null
+stop_time: null
+outputs:
+- cpt7_imu.bag
+- dlio.bag
+- adis.bag
+- ap20_imu.bag
+- ap20_prism_position.bag
+- hdr_front.bag
+- hdr_left.bag
+- hdr_right.bag
+- stim320_imu.bag
+- zed2i_prop.bag
+- zed2i_vio.bag
+- alphasense.bag
+- alphasense_imu.bag
+- hesai_packets.bag
+- hesai.bag
+- hesai_undist.bag
+- livox.bag
+- livox_undist.bag
+- livox_imu.bag
+- tf_minimal.bag
+- tf_model.bag
+- zed2i_images.bag
+- zed2i_depth.bag
+- radar.bag
+camera_review: null
+input_overrides: {}

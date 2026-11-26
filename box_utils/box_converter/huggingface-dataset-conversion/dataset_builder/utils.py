@@ -17,8 +17,9 @@ NEEDS_ROSLIB = {
     "CameraInfo": "sensor_msgs/CameraInfo",
     "TFMessage": "tf2_msgs/TFMessage",
     "PointCloud2": "sensor_msgs/PointCloud2",
-    "BatteryState": "anymal_msgs/BatteryState",
 }
+# BatteryState must not be listed: the bags store pdb_msgs/BatteryState, and re-deserializing
+# it as anymal_msgs/BatteryState silently corrupts every field after cell_temperature
 
 # TODO: make amount of messages configurable
 # max_messages: int = 10

@@ -3,6 +3,13 @@
 # Standard topics + splitting anymal_msgs/AnymalState into standard ROS 2 topics.
 # Extended: split series_elastic_actuator_msgs/SeActuatorReadings into standard ROS 2 messages.
 # IMU in SEA readings is skipped; everything else is converted per joint.
+# Every other type (packets, NavSatFix, GNSS, String, custom messages) is converted field by field under its own name;
+# types ROS 2 Jazzy lacks get their definition from the bag. Schemas are generated from the same definitions that
+# serialize the bytes. The .mcap appears only when the whole bag converted.
+#
+# Run it in the conda environment of ros2_convert_environment.yml (rosbags 0.10, mcap 1.3):
+#   python generizableROS2conversion.py --inbag <file.bag | folder> [--zstd-level 19] [--print-random-sample 0] [--outdir DIR]
+# Exit code: 0 all converted, 1 a bag failed (no .mcap written for it), 3 converted but messages were left out (listed).
 
 import sys
 import argparse
@@ -17,6 +24,11 @@ import numpy as np
 import cv2
 
 from rosbags.highlevel import AnyReader
+from rosbags.interfaces import Nodetype
+import dataclasses
+import os
+import mcap.writer
+import zstandard
 from mcap.writer import Writer as McapWriter, CompressionType, IndexType
 from importlib.metadata import version
 from rosbags.typesys import Stores, get_typestore, get_types_from_msg
@@ -395,15 +407,15 @@ MADIM_DEF = """string label
 uint32 size
 uint32 stride
 """
-MALAYOUT_DEF = """std_msgs/MultiArrayLayout layout
-float32[] data
+MALAYOUT_DEF = """std_msgs/MultiArrayDimension[] dim
+uint32 data_offset
 """
 F32MA_DEF = """std_msgs/MultiArrayLayout layout
 float32[] data
 """
-GRIDMAPINFO_DEF = """float32 resolution
-float32 length_x
-float32 length_y
+GRIDMAPINFO_DEF = """float64 resolution
+float64 length_x
+float64 length_y
 geometry_msgs/Pose pose
 """
 GRIDMAP_DEF = """std_msgs/Header header
@@ -454,6 +466,7 @@ int32 POINTS=8
 int32 TEXT_VIEW_FACING=9
 int32 MESH_RESOURCE=10
 int32 TRIANGLE_LIST=11
+int32 ARROW_STRIP=12
 int32 ADD=0
 int32 MODIFY=0
 int32 DELETE=2
@@ -470,146 +483,38 @@ builtin_interfaces/Duration lifetime
 bool frame_locked
 geometry_msgs/Point[] points
 std_msgs/ColorRGBA[] colors
+string texture_resource
+sensor_msgs/CompressedImage texture
+visualization_msgs/UVCoordinate[] uv_coordinates
 string text
 string mesh_resource
+visualization_msgs/MeshFile mesh_file
 bool mesh_use_embedded_materials
+"""
+UVCOORD_DEF = """float32 u
+float32 v
+"""
+MESHFILE_DEF = """string filename
+uint8[] data
 """
 MARKERARRAY_DEF = """visualization_msgs/Marker[] markers
 """
 
-INTERFACEVALUE_DEF = """string interface_name
+INTERFACEVALUE_DEF = """string[] interface_names
 float64[] values
 """
 DYNJOINTSTATE_DEF = """std_msgs/Header header
 string[] joint_names
-string[] interface_names
 control_msgs/InterfaceValue[] interface_values
 """
 
-# ==================== ros2msg schema bundling (emit MSG: names matching field tokens) ====================
-_SEP_LINE = "=" * 78 + "\n"
-
+# Schemas are generated from the typestore (ts.generate_msgdef), which also serializes the bytes.
 def _canon(name: str) -> str:
     name = name.strip().replace("::", "/")
     if "/msg/" not in name and name.count("/") == 1:
         pkg, typ = name.split("/")
         return f"{pkg}/msg/{typ}"
     return name
-
-def _strip_arrays(tok: str) -> str:
-    return re.sub(r"(\[[^\]]*\])+$", "", tok.strip())
-
-DEFS = {
-    "builtin_interfaces/msg/Time": TIME_DEF,
-    "builtin_interfaces/msg/Duration": DURATION_DEF,
-    "std_msgs/msg/Header": HEADER_DEF,
-    "std_msgs/msg/ColorRGBA": COLOR_DEF,
-    "std_msgs/msg/MultiArrayDimension": MADIM_DEF,
-    "std_msgs/msg/MultiArrayLayout": MALAYOUT_DEF,
-    "std_msgs/msg/Float32MultiArray": F32MA_DEF,
-    "std_msgs/msg/Int8": INT8_DEF,
-    "std_msgs/msg/UInt8": UINT8_DEF,
-    "std_msgs/msg/UInt32": UINT32_DEF,
-    "std_msgs/msg/Float64": FLOAT64_DEF,
-    "geometry_msgs/msg/Point": POINT_DEF,
-    "geometry_msgs/msg/PointStamped": POINTSTAMPED_DEF,
-    "geometry_msgs/msg/Quaternion": QUAT_DEF,
-    "geometry_msgs/msg/Vector3": VEC3_DEF,
-    "geometry_msgs/msg/Vector3Stamped": VEC3STAMPED_DEF,
-    "geometry_msgs/msg/Pose": POSE_DEF,
-    "geometry_msgs/msg/PoseWithCovariance": POSECOV_DEF,
-    "geometry_msgs/msg/PoseWithCovarianceStamped": POSECOVSTAMPED_DEF,
-    "geometry_msgs/msg/PoseStamped": POSESTAMPED_DEF,
-    "geometry_msgs/msg/Twist": TWIST_DEF,
-    "geometry_msgs/msg/TwistStamped": TWISTSTAMPED_DEF,
-    "geometry_msgs/msg/TwistWithCovariance": TWISTCOV_DEF,
-    "geometry_msgs/msg/TwistWithCovarianceStamped": TWISTCOVSTAMPED_DEF,
-    "geometry_msgs/msg/Wrench": WRENCH_DEF,
-    "geometry_msgs/msg/WrenchStamped": WRENCHSTAMPED_DEF,
-    "geometry_msgs/msg/Transform": TRANS_DEF,
-    "geometry_msgs/msg/TransformStamped": TRANSSTAMPED_DEF,
-    "sensor_msgs/msg/RegionOfInterest": ROI_DEF,
-    "sensor_msgs/msg/CameraInfo": CAMERAINFO_DEF,
-    "sensor_msgs/msg/Image": IMAGE_DEF,
-    "sensor_msgs/msg/CompressedImage": CIMAGE_DEF,
-    "sensor_msgs/msg/Imu": IMU_DEF,
-    "sensor_msgs/msg/PointField": PFIELD_DEF,
-    "sensor_msgs/msg/PointCloud2": PC2_DEF,
-    "sensor_msgs/msg/Temperature": TEMP_DEF,
-    "sensor_msgs/msg/FluidPressure": FLUID_DEF,
-    "sensor_msgs/msg/MagneticField": MAG_DEF,
-    "sensor_msgs/msg/JointState": JOINTSTATE_DEF,
-    "nav_msgs/msg/Odometry": ODOM_DEF,
-    "nav_msgs/msg/Path": PATH_DEF,
-    "tf2_msgs/msg/TFMessage": TFMSG_DEF,
-    "grid_map_msgs/msg/GridMapInfo": GRIDMAPINFO_DEF,
-    "grid_map_msgs/msg/GridMap": GRIDMAP_DEF,
-    "visualization_msgs/msg/Marker": MARKER_DEF,
-    "visualization_msgs/msg/MarkerArray": MARKERARRAY_DEF,
-    "control_msgs/msg/InterfaceValue": INTERFACEVALUE_DEF,
-    "control_msgs/msg/DynamicJointState": DYNJOINTSTATE_DEF,
-}
-
-_BUILTINS = {
-    "bool","byte","char","int8","uint8","int16","uint16","int32","uint32",
-    "int64","uint64","float32","float64","string","wstring","time","duration",
-}
-
-def _deps_from_def(def_text: str):
-    """
-    Return list of (display_name_as_in_field, canonical_key_in_DEFS).
-    """
-    out = []
-    seen = set()
-    for raw in def_text.replace("\r\n","\n").replace("\r","\n").splitlines():
-        line = raw.split("#", 1)[0].strip()
-        if not line:
-            continue
-        parts = line.split()
-        if len(parts) < 2:
-            continue
-        ty = _strip_arrays(parts[0])
-        if ty in _BUILTINS:
-            continue
-        if "/" in ty:
-            canon = _canon(ty)
-            if canon not in seen:
-                seen.add(canon)
-                out.append((ty, canon))
-    return out
-
-def make_ros2msg_bundle(top_name: str) -> str:
-    """
-    Build a ros2msg bundle whose dependency headers (MSG: ...) use the same tokens
-    that appear in field types (e.g., 'std_msgs/Header'), while body text is loaded
-    from DEFS via canonical keys (e.g., 'std_msgs/msg/Header').
-    """
-    top = _canon(top_name)
-    if top not in DEFS:
-        raise KeyError(f"Definition not found for '{top}'")
-    stack = [top]
-    order = []
-    visited = set()
-    display_for = {}  # canonical -> last-seen display token
-
-    while stack:
-        cur = stack.pop()
-        if cur in visited:
-            continue
-        visited.add(cur)
-        order.append(cur)
-        for disp, depcanon in _deps_from_def(DEFS[cur]):
-            display_for.setdefault(depcanon, disp)
-            if depcanon not in visited and depcanon in DEFS:
-                stack.append(depcanon)
-
-    pieces = [DEFS[top].rstrip() + "\n"]
-    for dep in order[1:]:
-        pieces.append(_SEP_LINE)
-        disp = display_for.get(dep, dep.replace("/msg/", "/"))
-        pieces.append(f"MSG: {disp}\n")
-        pieces.append(DEFS[dep].rstrip() + "\n")
-    return "".join(pieces)
 
 # -------------------- ANYmal naming --------------------
 ANYMAL_JOINT_NAMES = [
@@ -626,14 +531,144 @@ def canon_joint_name(idx: int, fallback: str) -> str:
 def canon_measurement_frame(idx: int, fallback: str) -> str:
     return ANYMAL_MEAS_FRAMES[idx] if 0 <= idx < len(ANYMAL_MEAS_FRAMES) else fallback
 
+# -------------------- any other type: field by field --------------------
+NUMPY_TYPES = {"bool": np.bool_, "int8": np.int8, "uint8": np.uint8, "char": np.uint8, "byte": np.uint8,
+               "int16": np.int16, "uint16": np.uint16, "int32": np.int32, "uint32": np.uint32, "int64": np.int64,
+               "uint64": np.uint64, "float32": np.float32, "float64": np.float64}
+
+
+def ros2_field_name(name: str) -> str:
+    """A ROS 1 field name as ROS 2 allows it (lower case, digits, single underscores): pcCurrent -> pc_current."""
+    snake = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", "_", name).lower()
+    snake = re.sub(r"_+", "_", re.sub(r"[^a-z0-9_]", "_", snake)).strip("_")
+    return snake if snake[:1].isalpha() else "f_" + snake
+
+
+def field_key(name: str) -> str:
+    """Field names compared without case and underscores: CameraInfo's D matches d, pcCurrent matches pc_current."""
+    return name.replace("_", "").lower()
+
+
+class ByFieldName:
+    """A ROS 1 message as the ROS 2 type of the same name, field by field (names matched by field_key). Types ROS 2
+    Jazzy does not know are registered from the bag's own definition first (Header without seq, time as
+    builtin_interfaces/Time, field names ROS 2 does not allow renamed by ros2_field_name, constants upper case). Fields
+    only ROS 2 has get their zero value; fields only ROS 1 has (Header.seq) are dropped. All are recorded per type so the
+    conversion can say so."""
+
+    def __init__(self, ts):
+        self.ts = ts
+        self.filled = defaultdict(set)   # ROS 2 type -> fields the ROS 1 message did not have
+        self.dropped = defaultdict(set)  # ROS 2 type -> ROS 1 fields without a ROS 2 field (besides Header.seq)
+        self.renamed = defaultdict(set)  # ROS 2 type -> "rosOneName -> ros2_name"
+
+    def prepare(self, conn):
+        """Register the connection's type (and its new dependencies) from the bag when ROS 2 Jazzy lacks it."""
+        if conn.msgtype in self.ts.types:
+            return
+        definition = getattr(conn.msgdef, "data", conn.msgdef)
+        found = get_types_from_msg(definition, conn.msgtype)
+        new = {}
+        for typename, (constants, fields) in found.items():
+            if typename in self.ts.types:
+                continue
+            renamed = []
+            for name, node in fields:
+                valid = ros2_field_name(name)
+                if valid != name:
+                    self.renamed[typename].add(f"{name} -> {valid}")
+                renamed.append((valid, node))
+            new[typename] = ([(re.sub(r"[^A-Z0-9_]", "_", name.upper()), kind, value) for name, kind, value in constants], renamed)
+        self.ts.register(new)
+
+    def message(self, source, typename):
+        fields = self.ts.fielddefs[typename][1]
+        have = {field.name: field.name for field in dataclasses.fields(source)  # not the type name or constants
+                if not field.name.startswith("__") and field.default is dataclasses.MISSING}
+        lower = {field_key(name): name for name in have}
+        values, used = [], set()
+        for name, node in fields:
+            match = have.get(name) or lower.get(field_key(name))
+            if match is None:
+                self.filled[typename].add(name)
+                values.append(self.zero(node))
+                continue
+            used.add(match)
+            values.append(self.value(getattr(source, match), node))
+        extra = set(have) - used - ({"seq"} if typename == "std_msgs/msg/Header" else set())
+        if extra:
+            self.dropped[typename].update(extra)
+        return self.ts.types[typename](*values)
+
+    def value(self, value, node):
+        kind, detail = node
+        if kind == Nodetype.BASE:
+            return value
+        if kind == Nodetype.NAME:
+            return self.message(value, detail)
+        sub, _ = detail
+        if sub[0] == Nodetype.BASE and sub[1][0] in NUMPY_TYPES:
+            return np.asarray(value, dtype=NUMPY_TYPES[sub[1][0]])
+        return [self.value(item, sub) for item in value]
+
+    def zero(self, node):
+        kind, detail = node
+        if kind == Nodetype.BASE:
+            base = detail[0]
+            return "" if base in ("string", "wstring") else False if base == "bool" else 0.0 if base.startswith("float") else 0
+        if kind == Nodetype.NAME:
+            return self.ts.types[detail](*[self.zero(field) for _, field in self.ts.fielddefs[detail][1]])
+        sub, length = detail
+        if kind == Nodetype.ARRAY:
+            return (np.zeros(length, dtype=NUMPY_TYPES[sub[1][0]]) if sub[0] == Nodetype.BASE and sub[1][0] in NUMPY_TYPES
+                    else [self.zero(sub) for _ in range(length)])
+        return np.zeros(0, dtype=NUMPY_TYPES[sub[1][0]]) if sub[0] == Nodetype.BASE and sub[1][0] in NUMPY_TYPES else []
+
+
+class ZstdAtLevel:
+    """mcap's Writer compresses every chunk with zstandard.compress(), i.e. level 3, and has no setting for the level:
+    this stands in for that module while a file is written."""
+
+    def __init__(self, level):
+        self._compressor = zstandard.ZstdCompressor(level=level)
+
+    def compress(self, data):
+        return self._compressor.compress(data)
+
+    def __getattr__(self, name):
+        return getattr(zstandard, name)
+
+
 # -------------------- per-bag conversion --------------------
-def convert_single_bag(bag_path: Path, args):
+def convert_single_bag(bag_path: Path, args, out_path: Optional[Path] = None, check=None):
+    """Write <bag>.mcap next to the bag (or to out_path, or into args.outdir). The file appears only when the whole bag
+    converted (written as a hidden .partial file first and renamed); a failure leaves no file and keeps an existing
+    .mcap. check(partial, report), when given, runs on the finished .partial before the rename and raises to refuse it.
+    Returns a report."""
     if not bag_path.is_file():
-        sys.exit(f"Input bag not found: {bag_path}")
+        raise FileNotFoundError(f"Input bag not found: {bag_path}")
+    if out_path is None:
+        outdir = getattr(args, "outdir", None)
+        out_path = (Path(outdir) if outdir else bag_path.parent) / bag_path.with_suffix('.mcap').name
+    out_path = Path(out_path)
+    partial = out_path.with_name("." + out_path.name + ".partial")
+    previous = mcap.writer.zstandard
+    mcap.writer.zstandard = ZstdAtLevel(getattr(args, "zstd_level", 3))
+    try:
+        report = _convert_single_bag(bag_path, partial, args)
+        if check is not None:
+            check(partial, report)
+        os.replace(partial, out_path)
+        return report
+    except BaseException:
+        if partial.exists():
+            partial.unlink()
+        raise
+    finally:
+        mcap.writer.zstandard = previous
 
-    out_path = bag_path.with_suffix('.mcap')
-    out_path.parent.mkdir(parents=True, exist_ok=True)
 
+def _convert_single_bag(bag_path: Path, out_path: Path, args):
     ts = get_typestore(Stores.ROS2_JAZZY)
 
     def ensure_type(name: str, defn: str):
@@ -685,6 +720,8 @@ def convert_single_bag(bag_path: Path, args):
     ensure_type("std_msgs/msg/UInt8", UINT8_DEF)
     ensure_type("std_msgs/msg/UInt32", UINT32_DEF)
     ensure_type("std_msgs/msg/Float64", FLOAT64_DEF)
+    ensure_type("visualization_msgs/msg/UVCoordinate", UVCOORD_DEF)
+    ensure_type("visualization_msgs/msg/MeshFile", MESHFILE_DEF)
     ensure_type("visualization_msgs/msg/Marker", MARKER_DEF)
     ensure_type("visualization_msgs/msg/MarkerArray", MARKERARRAY_DEF)
     ensure_type("control_msgs/msg/InterfaceValue", INTERFACEVALUE_DEF)
@@ -732,6 +769,24 @@ def convert_single_bag(bag_path: Path, args):
     DynamicJointState  = ts.types["control_msgs/msg/DynamicJointState"]
     MarkerMsg          = ts.types["visualization_msgs/msg/Marker"]
     MarkerArrayMsg     = ts.types["visualization_msgs/msg/MarkerArray"]
+    MeshFile           = ts.types["visualization_msgs/msg/MeshFile"]
+
+    def marker_ros2(m, hdr):
+        """ROS 1 Marker -> ROS 2 Jazzy Marker; the fields ROS 1 does not have (texture, uv_coordinates, mesh_file) empty."""
+        pose = Pose(Point(m.pose.position.x, m.pose.position.y, m.pose.position.z),
+                    Quaternion(m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z, m.pose.orientation.w))
+        lt_s, lt_ns = extract_sec_nsec(getattr(m, "lifetime", SimpleNamespace(sec=0, nsec=0)))
+        return MarkerMsg(
+            header=hdr, ns=str(getattr(m, "ns", "")), id=int(getattr(m, "id", 0)), type=int(getattr(m, "type", 0)),
+            action=int(getattr(m, "action", 0)), pose=pose, scale=Vector3(float(m.scale.x), float(m.scale.y), float(m.scale.z)),
+            color=ColorRGBA(float(m.color.r), float(m.color.g), float(m.color.b), float(m.color.a)),
+            lifetime=Duration(lt_s, lt_ns), frame_locked=bool(getattr(m, "frame_locked", False)),
+            points=[Point(q.x, q.y, q.z) for q in getattr(m, "points", []) or []],
+            colors=[ColorRGBA(float(c.r), float(c.g), float(c.b), float(c.a)) for c in getattr(m, "colors", []) or []],
+            texture_resource="", texture=CompressedImage(Header(Time(0, 0), ""), "", np.zeros(0, dtype=np.uint8)),
+            uv_coordinates=[], text=str(getattr(m, "text", "")), mesh_resource=str(getattr(m, "mesh_resource", "")),
+            mesh_file=MeshFile("", np.zeros(0, dtype=np.uint8)),
+            mesh_use_embedded_materials=bool(getattr(m, "mesh_use_embedded_materials", False)))
 
     with AnyReader([bag_path]) as bag, open(out_path, "wb") as fh:
         conns = list(bag.connections)
@@ -770,14 +825,8 @@ def convert_single_bag(bag_path: Path, args):
 
         anymal_state_topics   = [t for t, ti in topics_info.items() if is_anymal_state(ti)]
 
-        if not (img_raw_topics or img_compressed_topics or cam_info_topics or imu_topics or pc2_topics or
-                odom_topics or twist_topics or twistcovs_topics or pwcs_topics or pnt_topics or temp_topics or press_topics or mag_topics
-                or path_topics or marker_topics or marker_array_topics
-                or gmap_topics or tf_topics or tf_static_topics or anymal_state_topics or sea_topics):
-            seen = sorted({ datatype(ti) for ti in topics_info.values() if datatype(ti) })
-            sys.stderr.write("No supported topics found in bag.\n")
-            sys.stderr.write("Seen datatypes:\n  " + "\n  ".join(seen) + "\n")
-            sys.exit(2)
+        if not sum(msg_count(ti) for ti in topics_info.values()):
+            raise RuntimeError("The bag has no messages; nothing to convert")
 
         topic_kind = {}
         topic_kind.update({t: "img"   for t in img_raw_topics})
@@ -801,6 +850,12 @@ def convert_single_bag(bag_path: Path, args):
         topic_kind.update({t: "tfs"   for t in tf_static_topics})
         topic_kind.update({t: "astate" for t in anymal_state_topics})
         topic_kind.update({t: "sear"  for t in sea_topics})
+        # Every other type (packets, NavSatFix, GNSS, String notes, TFMessage on other topics, ...): field by field.
+        by_name = ByFieldName(ts)
+        for c in conns:
+            if c.topic not in topic_kind:
+                by_name.prepare(c)
+                topic_kind[c.topic] = "generic"
 
         wanted = tuple(topic_kind.keys())
         total_msgs = sum(msg_count(ti) for t, ti in topics_info.items() if t in topic_kind)
@@ -812,7 +867,7 @@ def convert_single_bag(bag_path: Path, args):
             for t, ti in topics_info.items():
                 if t in topic_kind:
                     grouped[topic_kind[t]].append((t, datatype(ti), msg_count(ti)))
-            order = ["cimg","img","cinfo","imu","pc2","odom","twist","twistcovs","pwcs","pnt","temp","press","mag","gmap","path","marker","marray","tf","tfs","astate","sear"]
+            order = ["cimg","img","cinfo","imu","pc2","odom","twist","twistcovs","pwcs","pnt","temp","press","mag","gmap","path","marker","marray","tf","tfs","astate","sear","generic"]
             for kind in [k for k in order if k in grouped] + sorted(k for k in grouped if k not in order):
                 sys.stdout.write(f"[{kind}] ({len(grouped[kind])} topics)\n")
                 for t, dt, cnt in sorted(grouped[kind], key=lambda x: x[0]):
@@ -827,7 +882,7 @@ def convert_single_bag(bag_path: Path, args):
         sample_enabled = bool(args.print_random_sample)
         prefer_order = ["cimg", "img", "astate", "sear", "cinfo", "imu", "pc2", "odom",
                         "twist", "twistcovs", "pwcs", "pnt", "temp", "press", "mag", "gmap",
-                        "path", "marker", "marray", "tf", "tfs"]
+                        "path", "marker", "marray", "tf", "tfs", "generic"]
         if args.sample_prefer:
             prefer_order = [args.sample_prefer] + [k for k in prefer_order if k != args.sample_prefer]
 
@@ -867,7 +922,8 @@ def convert_single_bag(bag_path: Path, args):
         mw.start("ros2")
 
         def _reg_bundled(name: str) -> int:
-            blob = make_ros2msg_bundle(name).encode("utf-8")
+            # The schema comes from the same definition that serializes the bytes, so the two cannot disagree.
+            blob = ts.generate_msgdef(_canon(name), ros_version=2)[0].encode("utf-8")
             return mw.register_schema(name=name, encoding="ros2msg", data=blob)
 
         def dual_reg(fullname: str) -> int:
@@ -878,7 +934,7 @@ def convert_single_bag(bag_path: Path, args):
             else:
                 parts = fullname.split("/")
                 alias = f"{parts[0]}/msg/{parts[1]}" if len(parts) == 2 else fullname
-            mw.register_schema(name=alias, encoding="ros2msg", data=make_ros2msg_bundle(alias).encode("utf-8"))
+            mw.register_schema(name=alias, encoding="ros2msg", data=ts.generate_msgdef(_canon(alias), ros_version=2)[0].encode("utf-8"))
             return cid
 
         schema_ids = {
@@ -949,6 +1005,8 @@ def convert_single_bag(bag_path: Path, args):
         def get_channel(topic: str, fulltypename: str) -> int:
             if topic in topic_to_channel:
                 return topic_to_channel[topic]
+            if fulltypename not in schema_ids:
+                schema_ids[fulltypename] = _reg_bundled(fulltypename)
             cid = mw.register_channel(
                 topic=topic,
                 message_encoding="cdr",
@@ -972,12 +1030,35 @@ def convert_single_bag(bag_path: Path, args):
             return seg or "contact"
 
         sample_printed = False
+        left_out = defaultdict(lambda: defaultdict(int))  # topic -> reason -> messages
+        generic_written = defaultdict(int)
+        read = defaultdict(int)  # topic -> messages read from the bag
+        dropped_empty = defaultdict(int)  # topic -> TF messages without any transform (not written)
 
         want_conns = [c for c in conns if c.topic in wanted]
         for conn, log_ns, raw in bag.messages(connections=want_conns):
             topic = conn.topic
             kind = topic_kind[topic]
+            read[topic] += 1
             msg = bag.deserialize(raw, conn.msgtype)
+
+            # --- any other type: field by field, data unchanged; publish time = header stamp when set, else bag time ---
+            if kind == "generic":
+                try:
+                    payload = ts.serialize_cdr(by_name.message(msg, conn.msgtype), conn.msgtype)
+                except Exception as error:
+                    left_out[topic][f"{type(error).__name__}: {error}"[:200]] += 1
+                else:
+                    stamp_ns = hdr_stamp_ns(getattr(msg, "header", None))
+                    mw.add_message(channel_id=get_channel(topic, conn.msgtype), log_time=int(log_ns),
+                                   publish_time=int(stamp_ns if stamp_ns is not None else log_ns), data=payload)
+                    generic_written[topic] += 1
+                processed += 1
+                if pbar is not None:
+                    pbar.update(1)
+                else:
+                    print_progress(processed, total_msgs)
+                continue
 
             # --- AnymalState split path ---
             if kind == "astate":
@@ -1048,14 +1129,13 @@ def convert_single_bag(bag_path: Path, args):
 
                     iface_names = ["position","velocity","acceleration","effort"]
                     value_arrays = [pos, vel, acc, eff]
-                    iface_vals = []
-                    for iface, arr in zip(iface_names, value_arrays):
-                        vals_i = [float(arr[j]) if j < len(arr) else float("nan") for j in range(n)]
-                        iface_vals.append(InterfaceValue(str(iface), np.asarray(vals_i, dtype=np.float64)))
+                    # control_msgs layout: interface_values[j] holds joint j's values under interface_names.
+                    iface_vals = [InterfaceValue(list(iface_names), np.asarray(
+                        [float(arr[j]) if j < len(arr) else float("nan") for arr in value_arrays], dtype=np.float64)) for j in range(n)]
                     djs_out = DynamicJointState(
                         Header(Time(*sec_nsec_from_ns(j_ns)),
                                frame_id(getattr(js.header, "frame_id", None), getattr(top_hdr, "frame_id", None))),
-                        list(names), list(iface_names), iface_vals
+                        list(names), iface_vals
                     )
                     payload = ts.serialize_cdr(djs_out, "control_msgs/msg/DynamicJointState")
                     mw.add_message(channel_id=get_channel(f"{base}/dynamic_joint_state", "control_msgs/msg/DynamicJointState"),
@@ -1244,11 +1324,10 @@ def convert_single_bag(bag_path: Path, args):
                     pos, vel, eff, cur, gear_pos, gear_vel, jacc,
                     cmd_pos, cmd_vel, cmd_eff, cmd_cur, cmd_pid_p, cmd_pid_i, cmd_pid_d, cmd_mode,
                 ]
-                iface_list = []
-                for iface, arr in zip(iface_names, value_arrays):
-                    vals_i = [float(arr[j]) if j < len(arr) else float("nan") for j in range(N)]
-                    iface_list.append(InterfaceValue(str(iface), np.asarray(vals_i, dtype=np.float64)))
-                djs_out = DynamicJointState(djs_hdr, canon_names, list(iface_names), iface_list)
+                # control_msgs layout: interface_values[j] holds joint j's values under interface_names.
+                iface_list = [InterfaceValue(list(iface_names), np.asarray(
+                    [float(arr[j]) if j < len(arr) else float("nan") for arr in value_arrays], dtype=np.float64)) for j in range(N)]
+                djs_out = DynamicJointState(djs_hdr, canon_names, iface_list)
                 payload = ts.serialize_cdr(djs_out, "control_msgs/msg/DynamicJointState")
                 mw.add_message(channel_id=get_channel(f"{base}/dynamic_joint_state", "control_msgs/msg/DynamicJointState"),
                                log_time=int(log_ns), publish_time=int(pub_ns), data=payload)
@@ -1511,31 +1590,7 @@ def convert_single_bag(bag_path: Path, args):
 
             elif kind == "marker":
                 hdr = Header(Time(*sec_nsec_from_ns(publish_ns)), msg.header.frame_id)
-                pose = Pose(Point(msg.pose.position.x, msg.pose.position.y, msg.pose.position.z),
-                            Quaternion(msg.pose.orientation.x, msg.pose.orientation.y, msg.pose.orientation.z, msg.pose.orientation.w))
-                scale = Vector3(float(msg.scale.x), float(msg.scale.y), float(msg.scale.z))
-                color = ColorRGBA(float(msg.color.r), float(msg.color.g), float(msg.color.b), float(msg.color.a))
-                lt_s, lt_ns = extract_sec_nsec(getattr(msg, "lifetime", SimpleNamespace(sec=0, nsec=0)))
-                lifetime = Duration(lt_s, lt_ns)
-                pts = [Point(p.x, p.y, p.z) for p in getattr(msg, "points", []) or []]
-                cols = [ColorRGBA(float(c.r), float(c.g), float(c.b), float(c.a)) for c in getattr(msg, "colors", []) or []]
-                ros2_obj = MarkerMsg(
-                    hdr,
-                    str(getattr(msg, "ns", "")),
-                    int(getattr(msg, "id", 0)),
-                    int(getattr(msg, "type", 0)),
-                    int(getattr(msg, "action", 0)),
-                    pose,
-                    scale,
-                    color,
-                    lifetime,
-                    bool(getattr(msg, "frame_locked", False)),
-                    pts,
-                    cols,
-                    str(getattr(msg, "text", "")),
-                    str(getattr(msg, "mesh_resource", "")),
-                    bool(getattr(msg, "mesh_use_embedded_materials", False)),
-                )
+                ros2_obj = marker_ros2(msg, hdr)
                 chan = get_channel(topic, "visualization_msgs/msg/Marker")
                 payload = ts.serialize_cdr(ros2_obj, "visualization_msgs/msg/Marker")
                 mw.add_message(channel_id=chan, log_time=log_ns, publish_time=publish_ns, data=payload)
@@ -1548,31 +1603,7 @@ def convert_single_bag(bag_path: Path, args):
                 for m in getattr(msg, "markers", []) or []:
                     m_hdr_ns = hdr_stamp_ns(getattr(m, "header", None), allow_zero=True) or publish_ns
                     m_hdr = Header(Time(*sec_nsec_from_ns(m_hdr_ns)), getattr(m.header, "frame_id", ""))
-                    pose = Pose(Point(m.pose.position.x, m.pose.position.y, m.pose.position.z),
-                                Quaternion(m.pose.orientation.x, m.pose.orientation.y, m.pose.orientation.z, m.pose.orientation.w))
-                    scale = Vector3(float(m.scale.x), float(m.scale.y), float(m.scale.z))
-                    color = ColorRGBA(float(m.color.r), float(m.color.g), float(m.color.b), float(m.color.a))
-                    lt_s, lt_ns = extract_sec_nsec(getattr(m, "lifetime", SimpleNamespace(sec=0, nsec=0)))
-                    lifetime = Duration(lt_s, lt_ns)
-                    pts = [Point(p.x, p.y, p.z) for p in getattr(m, "points", []) or []]
-                    cols = [ColorRGBA(float(c.r), float(c.g), float(c.b), float(c.a)) for c in getattr(m, "colors", []) or []]
-                    markers.append(MarkerMsg(
-                        m_hdr,
-                        str(getattr(m, "ns", "")),
-                        int(getattr(m, "id", 0)),
-                        int(getattr(m, "type", 0)),
-                        int(getattr(m, "action", 0)),
-                        pose,
-                        scale,
-                        color,
-                        lifetime,
-                        bool(getattr(m, "frame_locked", False)),
-                        pts,
-                        cols,
-                        str(getattr(m, "text", "")),
-                        str(getattr(m, "mesh_resource", "")),
-                        bool(getattr(m, "mesh_use_embedded_materials", False)),
-                    ))
+                    markers.append(marker_ros2(m, m_hdr))
                 ros2_obj = MarkerArrayMsg(markers)
                 chan = get_channel(topic, "visualization_msgs/msg/MarkerArray")
                 payload = ts.serialize_cdr(ros2_obj, "visualization_msgs/msg/MarkerArray")
@@ -1628,7 +1659,7 @@ def convert_single_bag(bag_path: Path, args):
                     sample_printed = True
 
             elif kind == "gmap":
-                hdr = Header(Time(*sec_nsec_from_ns(publish_ns)), msg.header.frame_id)
+                hdr = Header(Time(*sec_nsec_from_ns(publish_ns)), msg.info.header.frame_id)  # ROS 1 GridMap: header in info
 
                 pose_p = msg.info.pose.position
                 pose_q = msg.info.pose.orientation
@@ -1683,6 +1714,7 @@ def convert_single_bag(bag_path: Path, args):
                         sys.stderr.write(f"\n[WARN] skipping malformed TransformStamped in {topic}: {e}\n")
 
                 if not tlist:
+                    dropped_empty[topic] += 1
                     processed += 1
                     if pbar is not None:
                         pbar.update(1)
@@ -1714,6 +1746,22 @@ def convert_single_bag(bag_path: Path, args):
         pbar.close()
     else:
         print_progress(processed, total_msgs)
+    generic = {t: topics_info[t].datatype for t, k in topic_kind.items() if k == "generic"}
+    for t in sorted(generic):
+        sys.stderr.write(f"[INFO] {t} ({generic[t]}): converted field by field, {generic_written[t]} messages\n")
+    for typename in sorted(by_name.renamed):
+        sys.stderr.write(f"[INFO] {typename}: field names ROS 2 does not allow, renamed: {', '.join(sorted(by_name.renamed[typename]))}\n")
+    for typename in sorted(by_name.filled):
+        sys.stderr.write(f"[WARN] {typename}: ROS 2 fields the bag does not have, written empty/zero: {', '.join(sorted(by_name.filled[typename]))}\n")
+    for typename in sorted(by_name.dropped):
+        sys.stderr.write(f"[WARN] {typename}: bag fields without a ROS 2 field, not written: {', '.join(sorted(by_name.dropped[typename]))}\n")
+    for t in sorted(left_out):
+        for reason, count in left_out[t].items():
+            sys.stderr.write(f"[WARN] {t}: {count} messages NOT converted: {reason}\n")
+    return dict(messages=processed, generic=generic, left_out={t: dict(r) for t, r in left_out.items()},
+                kinds=dict(topic_kind), read=dict(read), dropped_empty=dict(dropped_empty),
+                filled={k: sorted(v) for k, v in by_name.filled.items()}, dropped={k: sorted(v) for k, v in by_name.dropped.items()},
+                renamed={k: sorted(v) for k, v in by_name.renamed.items()})
 
 # -------------------- CLI --------------------
 def main(argv=None):
@@ -1723,8 +1771,12 @@ def main(argv=None):
     ap.add_argument("--decompress-images", type=int, choices=[0, 1], default=0)
     ap.add_argument("--print-random-sample", type=int, choices=[0, 1], default=1)
     ap.add_argument("--sample-prefer",
-                    choices=["cimg","img","cinfo","imu","pc2","odom","twist","twistcovs","pwcs","pnt","temp","press","mag","gmap","path","marker","marray","tf","tfs","astate","sear"],
+                    choices=["cimg","img","cinfo","imu","pc2","odom","twist","twistcovs","pwcs","pnt","temp","press","mag","gmap","path","marker","marray","tf","tfs","astate","sear","generic"],
                     default=None)
+    ap.add_argument("--zstd-level", type=int, choices=range(1, 23), default=3, metavar="1-22",
+                    help="zstd level of the MCAP chunks (default 3, as before; 19 makes depth images ~1/3 and lidar ~1/5 "
+                         "smaller at about 5-10 MB/s; reading is as fast at any level)")
+    ap.add_argument("--outdir", default=None, help="folder for the .mcap files (default: next to each bag)")
     args = ap.parse_args(argv)
     root = Path(args.inbag).expanduser()
     if not root.exists():
@@ -1732,16 +1784,21 @@ def main(argv=None):
     inputs = sorted(p for p in root.glob(args.glob) if p.is_file()) if root.is_dir() else [root]
     if not inputs:
         ap.error(f"No files matching '{args.glob}' in {root}")
-    failures = 0
+    failures = incomplete = 0
     for source in inputs:
         try:
-            convert_single_bag(source, args)
+            report = convert_single_bag(source, args)
         except (Exception, SystemExit) as exc:
             failures += 1
-            print(f"[ERROR] {source}: {exc}", file=sys.stderr)
-    if failures:
-        print(f"Conversion finished with {failures} failure(s).", file=sys.stderr)
-    return 1 if failures else 0
+            print(f"[ERROR] {source}: {type(exc).__name__}: {exc} (no .mcap written)", file=sys.stderr)
+            continue
+        if isinstance(report, dict) and report.get("left_out"):
+            incomplete += 1
+            missing = sum(sum(reasons.values()) for reasons in report["left_out"].values())
+            print(f"[WARN] {source}: {missing} messages on {len(report['left_out'])} topics not converted (see above)", file=sys.stderr)
+    if failures or incomplete:
+        print(f"Conversion finished: {failures} bag(s) failed, {incomplete} converted with messages left out.", file=sys.stderr)
+    return 1 if failures else 3 if incomplete else 0
 
 
 if __name__ == "__main__":

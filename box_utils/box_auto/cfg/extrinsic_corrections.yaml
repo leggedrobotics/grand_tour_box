@@ -1,0 +1,310 @@
+# Fixed corrections of recorded or nominal extrinsics that hold for a whole deployment (utils/tf_corrections.py).
+# prepare_tf_transforms_for_public.py applies every entry whose UTC interval contains the mission start to
+# tf_minimal and tf_model, and records it on /boxi/postprocessing/tf_corrections. Rotation: the child's orientation
+# becomes R(roll, pitch, yaw about the parent's axes) * R_old. Translation: added to the child's position (parent frame).
+#
+# Propose an entry with scripts/inspection/estimate_lidar_extrinsics.py over many missions of the deployment (it
+# refuses to call an offset fixed unless the missions agree) and check the result with the inspection stage.
+# Re-pool an earlier run without decoding again: estimate_lidar_extrinsics.py --repool <run>/lidar_extrinsics.json.
+#
+# ANYmal VLP-16: the robot publishes its VLP-16 at the nominal URDF mount (base -> lidar, yaw 180°, no roll/pitch).
+# Against the box calibration (Livox) it sits ~0.6° roll, ~0.2° pitch and 2.1-2.4 cm low in all three deployments;
+# yaw differs per deployment (-1.49° to -1.80°). One entry per deployment. Values: precision-weighted median of the
+# mission medians; evidence lists roll, pitch, yaw (°) and VLP-16 minus Livox floor height (m) per mission.
+corrections:
+  - name: box_hesai_yaw_calibration_2024-11-25
+    # The box calibration tf_static_metadata_new_8.bag (validity_start 2024-11-25-09-57-09) has the Hesai ~0.4° off in
+    # yaw against Livox and all cameras. Every deployment below uses that calibration. End this entry when a newer box
+    # calibration is added; extend it to other missions with the same calibration only after the inspection agrees.
+    # Since 2026-11-23 all three deployments use tf_static_metadata_new_9 (validity_start 2025-06-01: measured IMU
+    # rotations, Oxford Alphasense trio). It keeps every lidar exactly where _8 has it relative to the cameras (only the
+    # camera/lidar group turns 0.74° in CPT7 axes), so this camera-referenced correction still holds (applying it after
+    # that turn instead of before differs by 0.005°).
+    parent: box_base
+    children: [hesai_lidar]
+    valid_from: '2025-05-01T00:00:00+00:00'   # = the 2025-26 box calibration bundle (_9); verified: ETNA 2025-06, Oxford 2025-09, Chiyun 2026-02
+    valid_until: '2026-02-28T23:59:59+00:00'  # one value for every recording of a collection (no change inside one)
+    rotation_rpy_deg: [0.0, 0.0, -0.40]
+    translation_xyz_m: [0.0, 0.0, 0.0]
+    evidence:   # deskewed clouds only (every point moved to the cloud time with the 400 Hz state estimator)
+      tool: >-
+        inspection lidar_camera_overlay.py before/after on the pipeline's deskewed clouds (*_undist, velodyne
+        points_undistorted; moments spread along the path), and a Hesai-vs-Livox structure ICP on per-point
+        deskewed RAW clouds with yaw against turn rate (2026-11-08)
+      hesai_vs_livox_yaw_deg:   # zero-turn-rate intercept ± sd; slope gives no clock offset in any mission (|slope| < 3 ms)
+        oxford_keble_2025-09-15-15-14-54: 0.38 ± 0.02
+        oxford_jesus_college_2025-09-16-17-27-38: 0.45 ± 0.01
+        etna_indide_cave_3: 0.37 ± 0.03
+        second_day_chiyun_radar_tunnel1: 0.37 ± 0.01
+        second_day_chiyun_radar_tunnel5: 0.36 ± 0.01
+        dubendorf_1: 0.10 ± 0.06   # open airfield, few structures
+        precision_weighted_median: 0.37
+      cameras_hesai_yaw_deg_before_after:   # median over the graded cameras
+        dubendorf_1: -0.31 -> +0.09 (7 graded cameras; Hesai CHECK in 4 -> OK in all)
+        etna_indide_cave_3: -0.31 -> +0.11 (8 cameras; CHECK in 4 -> OK in all)
+      lidar_vs_hesai_yaw_deg_before_after:
+        dubendorf_1: Livox -0.26 -> +0.12, VLP-16 -0.40 -> +0.02
+        etna_indide_cave_3: Livox -0.42 -> -0.05, VLP-16 -0.51 -> -0.10
+      note: >-
+        Cameras alone want -0.31°, Livox -0.37° (the box calibration's own camera-Livox residual); -0.40° and -0.35°
+        fit all six before/after residuals equally (RMS 0.089° vs 0.085°), so -0.40° is kept. Roll, pitch and height
+        of Hesai against Livox are 0 within 0.04° and 4 mm (floor cells). A +0.40° test doubled the error (sign).
+        Earlier ETNA overlay runs on raw (not deskewed) clouds are discarded (merged/_claude_scratch/hesai_check_cam/
+        INVALID_raw_clouds).
+
+  # AP20 prism for all 2025-26 deployments (ETNA 2025-06, Oxford 2025-09, Chiyun/Dübendorf 2026-02): one value. The
+  # holder broke during keble 2025-09-15-15-25-02_prism_boke and was glued back before math_inst 18-23-19; the prism did
+  # not move (user; dedicated recordings before/after differ by (-7.3, -5.6, +3.4) ± (5.1, 3.6, 5.2) mm, not significant;
+  # mission AP20-vs-ground-truth fits show no lateral change at the glue nor in Feb 2026). Shift = measured prism minus
+  # the box calibration's prism (tf_static_metadata_new_9: the 2024 cam1-referenced prism turned with the box), in
+  # box_base axes (x forward, y lateral, z down). Validity is UTC (bag prefixes).
+  - name: box_prism_2025-26
+    parent: box_base
+    children: [prism]
+    valid_from: '2025-05-01T00:00:00+00:00'   # = the 2025-26 bundle (_9); ETNA itself has no prism measurement (same box and holder)
+    valid_until: '2026-02-28T23:59:59+00:00'  # one value for every recording of a collection (no change inside one)
+    rotation_rpy_deg: [0.0, 0.0, 0.0]
+    translation_xyz_m: [0.0002, -0.0010, -0.0057]
+    evidence:
+      shift_mm_and_1sigma: '[+0.3, -1.0, -5.7] ± [2.1, 1.1, 3.3] (2026-11-23); final prism in CPT7 axes (308.6, -43.3, -240.5) mm'
+      forward_and_down: >-
+        dedicated camera-prism recordings only (missions cannot see them), precision-weighted: before the break
+        CAM_IMU_AND_PRISM_CAM3_no_cpt (2025-09-13) [+6.1, +1.7, -7.6] ± [4.6, 3.5, 4.0], after the glue
+        Cam_imu_prism_after_crash (2025-09-16) [-1.2, -3.9, -4.3] ± [2.3, 0.9, 3.4]; tools/prism_cam.py (AprilGrid
+        88 mm tags, Oxford camera calibration, board-distance weighted); +-2 mm prism centring added to the sd
+      lateral: >-
+        dedicated -3.6 ± 2.2 combined with 6 missions (AP20 vs IE TC, tools/prism.py): ORI -42.7, Keble -41.4,
+        Maths -40.6, Jesus -36.1, Dübendorf 1 -40.9, Dübendorf 2 -34.5 mm (Dübendorf 3 unusable: halves 39 mm apart);
+        mean -39.4 ± 1.3, plus the IE output-point shift of -2.8 mm (IE's antenna lever arm is in the 2024 CPT7 axes,
+        0.74° from the measured ones) = -42.2 = exactly the turned 2024 prism (0.0 ± 1.3 relative)
+
+  - name: anymal_vlp16_etna_2025-06
+    parent: base
+    children: [velodyne_lidar, lidar]
+    valid_from: '2025-05-29T00:00:00+00:00'   # whole boxi_etna collection: robot test 2025-05-29, missions 06-04 to 06-06
+    valid_until: '2025-06-06T23:59:59+00:00'
+    rotation_rpy_deg: [0.600, 0.204, -1.579]
+    translation_xyz_m: [0.0, 0.0, 0.021]
+    evidence:
+      tool: estimate_lidar_extrinsics.py (2026-11-08), 270 scan pairs, reference livox_lidar (box calibration)
+      run: merged/_claude_scratch/processing_test/_dev/vlp_extrinsics_etna_v3
+      time_offset_ms: -0.3 ± 1.2 (yaw against turn rate; no timing error)
+      missions_rpy_deg_dz_m:
+        etna_indide_cave_3: [0.565, 0.179, -1.579, -0.014]
+        etna_indide_cave_4: [0.631, 0.149, -1.624, -0.021]
+        etna_open_1: [0.600, 0.204, -1.719, -0.026]
+        etna_open_2: [0.611, 0.164, -1.920, -0.023]
+        etna_open_3: [0.571, 0.224, -1.684, -0.019]
+        etna_open_other_1: [0.592, 0.217, -1.644, -0.028]
+        rtna_outside_cave_1: [0.571, 0.209, -1.539, -0.014]
+      note: >-
+        Roll and pitch agree within 0.08°. Yaw spread 0.38° comes from the open lava fields (per-scan IQR 0.6-1.9°,
+        few structures); the cave missions (IQR 0.23-0.28°) give -1.54 to -1.62°. Floor height spread is 14 mm
+        (median -0.021 m); the same 2.1-2.4 cm appears in the Oxford and radar deployments, so it is applied.
+
+  - name: anymal_vlp16_oxford_2025-09
+    parent: base
+    children: [velodyne_lidar, lidar]
+    valid_from: '2025-09-12T00:00:00+00:00'   # whole oxford_trials collection: lab test 09-12, calibrations 09-13/16, missions 09-14 to 09-16
+    valid_until: '2025-09-17T23:59:59+00:00'
+    rotation_rpy_deg: [0.660, 0.148, -1.486]
+    translation_xyz_m: [0.0, 0.0, 0.021]
+    evidence:
+      tool: estimate_lidar_extrinsics.py (2026-11-08), 778 scan pairs, reference livox_lidar (box calibration)
+      run: merged/_claude_scratch/processing_test/_dev/vlp_extrinsics_oxford_v3
+      time_offset_ms: not measured (run before the turn-rate regression)
+      missions_rpy_deg_dz_m:
+        our_quad: [0.660, 0.184, -1.486, -0.024]
+        2025-09-14-20-30-45: [0.770, 0.163, -1.519, -0.027]
+        2025-09-14-20-36-27: [0.631, 0.102, -1.512, -0.025]
+        2025-09-15-10-02-14: [0.662, 0.176, -1.508, -0.022]
+        2025-09-15-10-08-35: [0.673, 0.169, -1.522, -0.021]
+        2025-09-15-10-16-53: [0.642, 0.118, -1.560, -0.021]
+        2025-09-15-10-46-20: [0.760, 0.268, -1.530, -0.019]
+        2025-09-15-11-06-57: [0.715, 0.169, -1.519, -0.021]
+        2025-09-15-11-34-58: [0.668, 0.135, -1.539, -0.018]
+        2025-09-15-15-14-54: [0.723, 0.151, -1.501, -0.022]
+        2025-09-15-15-25-02_prism_boke: [0.652, 0.145, -1.412, -0.021]
+        2025-09-15-15-42-43_no_prism: [0.697, 0.119, -1.414, -0.021]
+        2025-09-15-15-54-27_no_prism: [0.703, 0.136, -1.410, -0.022]
+        2025-09-15-18-23-19: [0.646, 0.137, -1.463, -0.022]
+        2025-09-15-18-33-54: [0.630, 0.133, -1.455, -0.022]
+        2025-09-15-18-58-48: [0.634, 0.132, -1.495, -0.022]
+        2025-09-16-11-36-59: [0.660, 0.153, -1.324, -0.019]
+        2025-09-16-11-44-26: [0.662, 0.221, -1.300, -0.019]
+        2025-09-16-12-48-08: [0.630, 0.160, -0.778, -0.018]
+        2025-09-16-12-59-06: [0.640, 0.148, -1.202, -0.018]
+        2025-09-16-13-09-23: [0.655, 0.176, -1.408, -0.021]
+        2025-09-16-13-47-26: [0.614, 0.155, -1.314, -0.017]
+        2025-09-16-17-20-06: [0.675, 0.132, -1.448, -0.020]
+        2025-09-16-17-27-38: [0.576, 0.141, -1.447, -0.018]
+        2025-09-16-18-04-54: [0.532, 0.114, -1.450, -0.022]
+        2025-09-16-18-14-16: [0.636, 0.126, -1.421, -0.021]
+      note: >-
+        The 20 missions among buildings (ORI quad, New College, Keble, Maths Institute, Jesus College) give yaw -1.41
+        to -1.56° with per-scan IQR mostly below 0.2°. Port Meadow (2025-09-16 morning, open field) gives -0.78 to
+        -1.41° with IQR 0.4-3.6°: too few structures to fix yaw, so it gets little weight. Roll and pitch agree within
+        0.24° and 0.17°, floor height within 10 mm.
+
+  - name: anymal_vlp16_radar_2026-02
+    parent: base
+    children: [velodyne_lidar, lidar]
+    valid_from: '2026-02-05T00:00:00+00:00'   # Chiyun radar deployment (Dübendorf and second day); extend only after checking
+    valid_until: '2026-02-06T23:59:59+00:00'
+    rotation_rpy_deg: [0.656, 0.219, -1.801]
+    translation_xyz_m: [0.0, 0.0, 0.024]
+    evidence:
+      tool: estimate_lidar_extrinsics.py (2026-11-08), 324 scan pairs, reference livox_lidar (box calibration)
+      run: merged/_claude_scratch/processing_test/_dev/vlp_extrinsics_radar_v3
+      time_offset_ms: +0.1 ± 0.8 (yaw against turn rate; no timing error)
+      missions_rpy_deg_dz_m:
+        dubendorf_1: [0.668, 0.121, -1.764, -0.023]
+        dubendorf_2: [0.694, 0.232, -1.638, -0.023]
+        dubendorf_3: [0.623, 0.248, -1.871, -0.021]
+        dubendorf_4: [0.636, 0.211, -1.908, -0.021]
+        dubendorf_5: [0.602, 0.211, -1.806, -0.024]
+        second_day_chiyun_glastt_2: [0.660, 0.274, -1.779, -0.024]
+        second_day_chiyun_glastt_3: [0.656, 0.219, -1.893, -0.024]
+        second_day_chiyun_radar_tunnel1: [0.625, 0.313, -1.757, -0.026]
+        second_day_chiyun_radar_tunnel2_long: [0.406, 0.184, -1.820, -0.022]
+        second_day_chiyun_radar_tunnel4: [0.541, 0.290, -1.801, -0.024]
+        second_day_chiyun_radar_tunnel5: [0.541, 0.306, -1.758, -0.024]
+      note: >-
+        All 11 missions agree: spread roll 0.29°, pitch 0.19°, yaw 0.27°, floor height 6 mm. Tunnel floors give
+        noisier roll (0.41-0.63°); the precision-weighted median is used. Horizontal shift from structures is
+        1-4 cm and not applied.
+
+# ANYmal depth cameras (RealSense): the robot publishes them at its URDF mounts. Against the box (Livox) their floor is
+# tilted by 0.7-3.1 deg at Chiyun and up to 1.2 deg at Oxford and ETNA (roll about base x, pitch about base y; yaw is not
+# observable from a floor). Measured 2026-11-09 with estimate_depth_extrinsics.py on 45 RAW missions (depth frame every
+# 0.5 s): each camera's floor and the Livox floor (per-point deskewed with the state estimator) against the ground through
+# the robot's closed-contact footholds of +-1 s; camera minus Livox per mission cancels that mission's foothold bias; value
+# = median over the deployment's missions. Applied only where >= 6 missions agree (IQR <= 0.5 deg), the tilt is >= 0.5 deg
+# and at least twice the median error of a held-out mission (each mission against the median of the others).
+# Not applied: Oxford front_lower, left (too small, missions disagree), rear_upper, rear_lower (tilt less than twice the
+# held-out error); ETNA other than rear_lower (lava and caves: missions disagree by 1-4 deg). ETNA rear_lower sees the
+# ground the hind feet just stood on and agrees with its Chiyun value within 0.1 deg.
+# Check on dubendorf_1 with the Hesai as reference (independent of the Livox; tf_model and tf_minimal corrected, frame
+# pairs within 34 ms, 420 pairs per camera): camera floor vs Hesai floor before -> after, roll/pitch deg: front_upper
+# +1.00/+0.16 -> -0.03/-0.22, front_lower +0.46/+0.16 -> -0.23/-0.08, rear_upper +2.83/+1.60 -> +0.02/+0.31, rear_lower
+# +0.65/+0.95 -> -0.15/+0.05, left +1.14/+1.85 -> +0.37/+0.03, right +0.76/+0.24 -> -0.70/-0.05. The side cameras' roll
+# changes from mission to mission by up to 0.8 deg in opposite directions (left/right; not in time order, so not a mount
+# that moved): the ground's shape across the path. dubendorf_1 is the mission farthest from the pooled right-camera value.
+# children: the public frame (tf_minimal, under base) and the camera's top frame (tf_model; its subtree moves with it).
+  - name: anymal_depth_front_upper_radar_2026-02
+    parent: base
+    children: [depth_camera_front_upper, depth_camera_front_upper_camera]
+    valid_from: '2026-02-05T00:00:00+00:00'   # Chiyun radar deployment (Dübendorf and second day)
+    valid_until: '2026-02-06T23:59:59+00:00'
+    rotation_rpy_deg: [1.03, 0.38, 0.0]
+    translation_xyz_m: [0.0, 0.0, 0.0]
+    evidence:
+      tool: estimate_depth_extrinsics.py (2026-11-09), depth floor vs Livox floor through the footholds
+      run: merged/_claude_scratch/processing_test/_dev/depth_extrinsics
+      missions: 11
+      spread_iqr_deg: [0.23, 0.28]
+      held_out_mission_error_deg: {median: 0.26, max: 0.40}
+  - name: anymal_depth_front_lower_radar_2026-02
+    parent: base
+    children: [depth_camera_front_lower, depth_camera_front_lower_camera]
+    valid_from: '2026-02-05T00:00:00+00:00'   # Chiyun radar deployment (Dübendorf and second day)
+    valid_until: '2026-02-06T23:59:59+00:00'
+    rotation_rpy_deg: [0.69, 0.24, 0.0]
+    translation_xyz_m: [0.0, 0.0, 0.0]
+    evidence:
+      tool: estimate_depth_extrinsics.py (2026-11-09), depth floor vs Livox floor through the footholds
+      run: merged/_claude_scratch/processing_test/_dev/depth_extrinsics
+      missions: 11
+      spread_iqr_deg: [0.11, 0.21]
+      held_out_mission_error_deg: {median: 0.15, max: 0.48}
+  - name: anymal_depth_rear_upper_radar_2026-02
+    parent: base
+    children: [depth_camera_rear_upper, depth_camera_rear_upper_camera]
+    valid_from: '2026-02-05T00:00:00+00:00'   # Chiyun radar deployment (Dübendorf and second day)
+    valid_until: '2026-02-06T23:59:59+00:00'
+    rotation_rpy_deg: [2.83, 1.30, 0.0]
+    translation_xyz_m: [0.0, 0.0, 0.0]
+    evidence:
+      tool: estimate_depth_extrinsics.py (2026-11-09), depth floor vs Livox floor through the footholds
+      run: merged/_claude_scratch/processing_test/_dev/depth_extrinsics
+      missions: 11
+      spread_iqr_deg: [0.16, 0.26]
+      held_out_mission_error_deg: {median: 0.17, max: 0.37}
+  - name: anymal_depth_rear_lower_radar_2026-02
+    parent: base
+    children: [depth_camera_rear_lower, depth_camera_rear_lower_camera]
+    valid_from: '2026-02-05T00:00:00+00:00'   # Chiyun radar deployment (Dübendorf and second day)
+    valid_until: '2026-02-06T23:59:59+00:00'
+    rotation_rpy_deg: [0.81, 0.90, 0.0]
+    translation_xyz_m: [0.0, 0.0, 0.0]
+    evidence:
+      tool: estimate_depth_extrinsics.py (2026-11-09), depth floor vs Livox floor through the footholds
+      run: merged/_claude_scratch/processing_test/_dev/depth_extrinsics
+      missions: 11
+      spread_iqr_deg: [0.04, 0.12]
+      held_out_mission_error_deg: {median: 0.08, max: 0.32}
+  - name: anymal_depth_left_radar_2026-02
+    parent: base
+    children: [depth_camera_left, depth_camera_left_camera]
+    valid_from: '2026-02-05T00:00:00+00:00'   # Chiyun radar deployment (Dübendorf and second day)
+    valid_until: '2026-02-06T23:59:59+00:00'
+    rotation_rpy_deg: [0.77, 1.82, 0.0]
+    translation_xyz_m: [0.0, 0.0, 0.0]
+    evidence:
+      tool: estimate_depth_extrinsics.py (2026-11-09), depth floor vs Livox floor through the footholds
+      run: merged/_claude_scratch/processing_test/_dev/depth_extrinsics
+      missions: 11
+      spread_iqr_deg: [0.47, 0.08]
+      held_out_mission_error_deg: {median: 0.35, max: 0.72}
+  - name: anymal_depth_right_radar_2026-02
+    parent: base
+    children: [depth_camera_right, depth_camera_right_camera]
+    valid_from: '2026-02-05T00:00:00+00:00'   # Chiyun radar deployment (Dübendorf and second day)
+    valid_until: '2026-02-06T23:59:59+00:00'
+    rotation_rpy_deg: [1.46, 0.29, 0.0]
+    translation_xyz_m: [0.0, 0.0, 0.0]
+    evidence:
+      tool: estimate_depth_extrinsics.py (2026-11-09), depth floor vs Livox floor through the footholds
+      run: merged/_claude_scratch/processing_test/_dev/depth_extrinsics
+      missions: 11
+      spread_iqr_deg: [0.47, 0.12]
+      held_out_mission_error_deg: {median: 0.20, max: 0.78}
+  - name: anymal_depth_front_upper_oxford_2025-09
+    parent: base
+    children: [depth_camera_front_upper, depth_camera_front_upper_camera]
+    valid_from: '2025-09-12T00:00:00+00:00'   # whole oxford_trials collection (2025-09-12 to 09-17)
+    valid_until: '2025-09-17T23:59:59+00:00'
+    rotation_rpy_deg: [0.74, -0.38, 0.0]
+    translation_xyz_m: [0.0, 0.0, 0.0]
+    evidence:
+      tool: estimate_depth_extrinsics.py (2026-11-09), depth floor vs Livox floor through the footholds
+      run: merged/_claude_scratch/processing_test/_dev/depth_extrinsics
+      missions: 25
+      spread_iqr_deg: [0.28, 0.46]
+      held_out_mission_error_deg: {median: 0.34, max: 1.10}
+  - name: anymal_depth_right_oxford_2025-09
+    parent: base
+    children: [depth_camera_right, depth_camera_right_camera]
+    valid_from: '2025-09-12T00:00:00+00:00'   # whole oxford_trials collection (2025-09-12 to 09-17)
+    valid_until: '2025-09-17T23:59:59+00:00'
+    rotation_rpy_deg: [1.17, 0.40, 0.0]
+    translation_xyz_m: [0.0, 0.0, 0.0]
+    evidence:
+      tool: estimate_depth_extrinsics.py (2026-11-09), depth floor vs Livox floor through the footholds
+      run: merged/_claude_scratch/processing_test/_dev/depth_extrinsics
+      missions: 26
+      spread_iqr_deg: [0.43, 0.16]
+      held_out_mission_error_deg: {median: 0.24, max: 1.46}
+  - name: anymal_depth_rear_lower_etna_2025-06
+    parent: base
+    children: [depth_camera_rear_lower, depth_camera_rear_lower_camera]
+    valid_from: '2025-05-29T00:00:00+00:00'   # whole boxi_etna collection (2025-05-29 to 06-06)
+    valid_until: '2025-06-06T23:59:59+00:00'
+    rotation_rpy_deg: [0.73, 0.78, 0.0]
+    translation_xyz_m: [0.0, 0.0, 0.0]
+    evidence:
+      tool: estimate_depth_extrinsics.py (2026-11-09), depth floor vs Livox floor through the footholds
+      run: merged/_claude_scratch/processing_test/_dev/depth_extrinsics
+      missions: 7
+      spread_iqr_deg: [0.27, 0.24]
+      held_out_mission_error_deg: {median: 0.29, max: 1.12}

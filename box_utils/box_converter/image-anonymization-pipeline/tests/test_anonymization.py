@@ -5,6 +5,8 @@ Run with: conda run -n christian_grandtour python -m unittest discover -s tests 
 
 import importlib.util
 import importlib
+import io
+import json
 import os
 from pathlib import Path
 import subprocess
@@ -25,7 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 import anonymization as cloud
 import bag_anonymization as writer
-from image_codec import decode_image_message
+from image_codec import JPEGTRAN, _aligned_regions, decode_image_message, redact_jpeg_lossless
 
 spec = importlib.util.spec_from_file_location("anonymization_cluster", ROOT / "cluster/create_submit_files.py")
 cluster = importlib.util.module_from_spec(spec)
@@ -81,6 +83,25 @@ class TemporaryCase(unittest.TestCase):
 
 
 class BagTests(TemporaryCase):
+    def test_native_zed_provenance_selects_upright_inference(self):
+        topic = "/boxi/zed2i/left/image_raw/compressed"
+        with rosbag.Bag(str(self.source), "w") as bag:
+            bag.write("/boxi/postprocessing/zed_replay", String(json.dumps(
+                dict(schema_version=1, pixel_convention="sdk_native"))), rospy.Time(1))
+        self.assertTrue(writer.inference_flip_for_bag(self.source, [topic]))
+        self.assertFalse(writer.inference_flip_for_bag(self.source, ["/another_camera"]))
+        with rosbag.Bag(str(self.source), "w") as bag:
+            bag.write("/metadata", String("legacy"), rospy.Time(1))
+        self.assertFalse(writer.inference_flip_for_bag(self.source, [topic]))
+        self.assertTrue(writer.inference_flip_for_bag(self.source, [topic], True))
+
+    def test_mounted_zed_replay_is_detected_upright(self):
+        topic = "/boxi/zed2i/right/image_raw/compressed"
+        with rosbag.Bag(str(self.source), "w") as bag:
+            bag.write("/boxi/postprocessing/zed_replay", String(json.dumps(
+                dict(schema_version=1, pixel_convention="grandtour_mounted"))), rospy.Time(1))
+        self.assertFalse(writer.inference_flip_for_bag(self.source, [topic]))
+
     def test_redaction_preserves_encoding_headers_times_and_unselected_pixels(self):
         self.make_bag()
 
@@ -150,7 +171,7 @@ class BagTests(TemporaryCase):
         self.make_bag()
         for exception in (RuntimeError("detector failed"), KeyboardInterrupt()):
 
-            def fail_on_second(image, index):
+            def fail_on_second(image, index, exception=exception):
                 if index == 1:
                     raise exception
                 return identity(image, index)
@@ -309,23 +330,37 @@ class EntryPointTests(TemporaryCase):
         for name in ("anonimization_standalone", "anonimization_standalone_chat"):
             module = importlib.import_module(name)
             detectors = SimpleNamespace(scripted_instances_patch=None)
-            detectors._replace = lambda **kwargs: detectors
+            detectors._replace = lambda detectors=detectors, **kwargs: detectors
             for preview in (False, True):
                 with self.subTest(script=name, preview=preview), patch.object(
                     module, "load_detectors", return_value=detectors
                 ), patch.object(
                     module,
                     "initialize_visualization",
-                    side_effect=lambda: module.VisualizationState(module.VISUALIZATION_MODE, None),
+                    side_effect=lambda module=module: module.VisualizationState(module.VISUALIZATION_MODE, None),
                 ), patch.object(
                     module, "anonymize_image_topics_in_bagfile"
                 ) as process:
-                    arguments = [str(self.source)]
+                    arguments = [str(self.source)] + (["--gpu-workers", "0"] if name.endswith("_chat") else [])
                     if preview:
                         arguments += ["--preview-dir", str(self.directory / "previews")]
                     self.assertEqual(module.main(arguments), 0)
                     mode = process.call_args.kwargs["visualization_state"].mode
                     self.assertEqual(mode, module.VisualizationMode.SAVE if preview else module.VisualizationMode.NONE)
+
+    def test_parallel_path_previews_are_opt_in(self):
+        self.source.touch()
+        module = importlib.import_module("anonimization_standalone_chat")
+        import parallel_anonymization
+        summary = dict(seconds={}, images={}, with_detections={}, blurred_from_neighbour_only={}, written={},
+                       zed_left_right_mismatch={})
+        for preview in (False, True):
+            with self.subTest(preview=preview), patch.object(parallel_anonymization, "anonymize_bag", return_value=summary) as run:
+                arguments = [str(self.source), "--gpu-workers", "3"] + (["--preview-dir", str(self.directory / "p")] if preview else [])
+                self.assertEqual(module.main(arguments), 0)
+                self.assertEqual(run.call_args.kwargs["gpu_workers"], 3)
+                self.assertEqual(run.call_args.kwargs["preview_dir"] is not None, preview)
+                self.assertTrue(run.call_args.kwargs["fp16"])
 
     def test_sample_never_uploads_and_has_sample_name(self):
         for kind in ("face", "lp"):
@@ -394,3 +429,54 @@ class EntryPointTests(TemporaryCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LosslessRedactionTests(TemporaryCase):
+    def jpeg(self):
+        rng = np.random.RandomState(7)
+        image = cv2.GaussianBlur(rng.randint(0, 256, (120, 200, 3), dtype=np.uint8), (5, 5), 0)
+        ok, data = cv2.imencode(".jpg", image, [cv2.IMWRITE_JPEG_QUALITY, 90])
+        assert ok
+        return data.tobytes()
+
+    @unittest.skipUnless(JPEGTRAN.is_file(), "libjpeg-turbo jpegtran is not next to this Python")
+    def test_only_blocks_under_boxes_change(self):
+        import anonimization_standalone_chat as anon
+        data = self.jpeg()
+        image = cv2.imdecode(np.frombuffer(data, np.uint8), cv2.IMREAD_COLOR)
+        boxes = [(21.3, 33.9, 70.2, 75.5), (180.5, 100.1, 200.0, 120.0)]  # second one at the bottom-right corner
+        redacted, _ = anon.blur_and_annotated_image_given_detections(
+            image, [anon.Detection("face", box, 0.9, 0.4) for box in boxes], return_annotated=False)
+        output, regions = redact_jpeg_lossless(data, redacted, boxes, False)
+        after = cv2.imdecode(np.frombuffer(output, np.uint8), cv2.IMREAD_COLOR)
+        inside = np.zeros(image.shape[:2], bool)
+        for x0, y0, x1, y1 in _aligned_regions(boxes, 200, 120, (16, 16)):
+            inside[max(0, y0 - 2):y1 + 2, max(0, x0 - 2):x1 + 2] = True  # chroma upsampling reaches 2 px
+        self.assertEqual(regions, 2)
+        self.assertTrue(np.array_equal(after[~inside], image[~inside]))
+        self.assertGreater(np.abs(after[40:70, 30:60].astype(int) - image[40:70, 30:60].astype(int)).max(), 0)
+
+    def test_aligned_regions_snap_to_blocks_and_merge(self):
+        self.assertEqual(_aligned_regions([(3, 3, 20, 20), (17, 17, 40, 30)], 100, 100, (16, 16)), [(0, 0, 48, 32)])
+        self.assertEqual(_aligned_regions([(90.5, 90.5, 99.9, 99.9)], 100, 100, (16, 16)), [(80, 80, 100, 100)])
+
+    @unittest.skipUnless(JPEGTRAN.is_file(), "libjpeg-turbo jpegtran is not next to this Python")
+    def test_writer_copies_frames_without_boxes_byte_for_byte(self):
+        import anonimization_standalone_chat as anon
+        import parallel_anonymization as parallel
+        data = self.jpeg()
+        message = CompressedImage(header=Header(stamp=rospy.Time(5)), format="jpeg", data=data)
+        buffer = io.BytesIO()
+        message.serialize(buffer)
+        item = ("/cam", 4, "sensor_msgs/CompressedImage", buffer.getvalue(), rospy.Time(5))
+        self.assertEqual(parallel._redact((item, [], 0, None)), (("/cam", 4), buffer.getvalue(), "copied"))
+        key, written, mode = parallel._redact((item, [anon.Detection("face", (10, 10, 40, 40), 0.9, 0.4)], 1, None))
+        self.assertEqual(mode, "jpeg_blocks")
+        self.assertEqual(parallel._message("sensor_msgs/CompressedImage", written).header.stamp, rospy.Time(5))
+
+    def test_zed_left_right_disagreements(self):
+        import parallel_anonymization as parallel
+        left, right = "/boxi/zed2i/left/image_raw/compressed", "/boxi/zed2i/right/image_raw/compressed"
+        stamps = {(left, 0): 1, (right, 0): 1, (left, 1): 2, (right, 1): 2}
+        counts = {(left, 0): 1, (right, 0): 0, (left, 1): 2, (right, 1): 1}
+        self.assertEqual(list(parallel.zed_mismatches(stamps, counts)), [1])

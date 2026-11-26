@@ -14,6 +14,7 @@ jetson:
     - /gt_box/zed2i_recording_driver/imu
     - /gt_box/zed2i_recording_driver/mag
     - /gt_box/zed2i_recording_driver/baro
+    - /gt_box/zed2i_recording_driver/time_mapping_offset
     hdr:
     - /gt_box/hdr_front/image_raw/compressed
     - /gt_box/hdr_front/camera_info

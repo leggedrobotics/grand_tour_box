@@ -5,6 +5,9 @@ input scaling is separate from output encoding so inference cannot change units.
 """
 
 import copy
+from pathlib import Path
+import sys
+
 import cv2
 import numpy as np
 from sensor_msgs.msg import Image
@@ -85,6 +88,63 @@ def _reencode_compressed_image(blurred, grayscale, fmt, original_msg=None, jpeg_
     if not ok:
         raise ValueError("Cannot encode anonymized image")
     return encoded.tobytes()
+
+
+JPEGTRAN = Path(sys.executable).with_name("jpegtran")  # libjpeg-turbo's, next to the environment's Python
+SAMPLING_BLOCK = {0: (8, 8), 1: (16, 8), 2: (16, 16)}  # Pillow get_sampling: 4:4:4, 4:2:2, 4:2:0 -> iMCU (w, h)
+
+
+def _aligned_regions(boxes, width, height, block):
+    """Boxes grown to the JPEG block grid (block = (w, h)), overlapping ones merged: [(x0, y0, x1, y1)]."""
+    regions = []
+    for x1, y1, x2, y2 in boxes:
+        region = [int(x1) // block[0] * block[0], int(y1) // block[1] * block[1],
+                  min(width, -(-int(np.ceil(x2)) // block[0]) * block[0]), min(height, -(-int(np.ceil(y2)) // block[1]) * block[1])]
+        if region[2] > region[0] and region[3] > region[1]:
+            regions.append(region)
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(regions)):
+            for j in range(i + 1, len(regions)):
+                a, b = regions[i], regions[j]
+                if a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]:
+                    regions[i] = [min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3])]
+                    del regions[j]
+                    merged = True
+                    break
+            if merged:
+                break
+    return [tuple(region) for region in regions]
+
+
+def redact_jpeg_lossless(data, redacted, boxes, grayscale):
+    """The original JPEG with only the blocks under ``boxes`` replaced by ``redacted``'s pixels (BGR, or its first channel
+    for grayscale). jpegtran -drop keeps every other DCT block bit for bit; the replaced blocks use the source's
+    quantization tables and chroma subsampling. Returns (bytes, number of replaced regions)."""
+    import io
+    import subprocess
+    import tempfile
+    from PIL import Image, JpegImagePlugin
+
+    source = Image.open(io.BytesIO(data))
+    sampling = JpegImagePlugin.get_sampling(source) if source.mode != "L" else 0
+    block = SAMPLING_BLOCK.get(sampling, (16, 16))
+    regions = _aligned_regions(boxes, source.width, source.height, block)
+    with tempfile.TemporaryDirectory(prefix="jpegdrop-") as folder:
+        current, drop = Path(folder) / "current.jpg", Path(folder) / "drop.jpg"
+        current.write_bytes(data)
+        for x0, y0, x1, y1 in regions:
+            crop = redacted[y0:y1, x0:x1]
+            pixels = Image.fromarray(crop[..., 0] if grayscale else cv2.cvtColor(np.ascontiguousarray(crop), cv2.COLOR_BGR2RGB))
+            options = dict(qtables=source.quantization)
+            if not grayscale:
+                options["subsampling"] = sampling
+            pixels.save(drop, "JPEG", **options)
+            result = subprocess.run([str(JPEGTRAN), "-copy", "all", "-drop", f"+{x0}+{y0}", str(drop), "-trim", str(current)],
+                                    capture_output=True, check=True)
+            current.write_bytes(result.stdout)
+        return current.read_bytes(), len(regions)
 
 
 def _encode_raw_image_msg(blurred, original_msg):

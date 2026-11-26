@@ -286,7 +286,7 @@ class ProfileContracts(unittest.TestCase):
         self.assertNotIn("bringup_zed2i_recording", visualization)
 
     def test_svo_sensor_sidecar_topics_match_driver_publishers(self):
-        expected = {"/gt_box/zed2i_recording_driver/" + sensor for sensor in ("imu", "mag", "baro")}
+        expected = {"/gt_box/zed2i_recording_driver/" + sensor for sensor in ("imu", "mag", "baro", "time_mapping_offset")}
         for name in ("box_default", "robot", "box_radar", "robot_diagnostics"):
             self.assertEqual(set(self.profile(name)["jetson"]["bags"]["zed_sensors"]), expected)
 

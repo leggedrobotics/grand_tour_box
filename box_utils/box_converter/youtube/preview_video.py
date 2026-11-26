@@ -1,427 +1,166 @@
+#!/usr/bin/env python3
+"""Mission preview video (the GrandTour YouTube preview): the three anonymized HDR cameras on top, the leg odometry
+path and the Livox and Hesai clouds (top view, coloured by height) below, one frame every --step seconds of the mission.
+
+The interval is the mission's cut in the mission registry (box_auto/cfg/missions.yaml), else the inputs' overlap;
+nothing is read from the Google sheet. Writes <mission>/overview/<prefix>_preview_video.mp4 and a poster PNG (four
+moments of the video) unless --output names another mp4.
+"""
+import argparse
 from pathlib import Path
 
-from box_auto.utils import ARTIFACT_FOLDER, RosbagMessageGenerator, get_bag, read_sheet_data
-from cv_bridge import CvBridge
-from scipy.spatial.transform import Rotation as R
-from sortedcontainers import SortedDict
-from tf_bag import BagTfTransformer
+import matplotlib
 
-import cv2
-import matplotlib.gridspec as gridspec
-import matplotlib.pyplot as plt
-import numpy as np
-import ros_numpy
-import rosbag
-from matplotlib.colors import Normalize
+matplotlib.use("Agg")
+import matplotlib.gridspec as gridspec  # noqa: E402
+import matplotlib.pyplot as plt  # noqa: E402
+from matplotlib.colors import Normalize  # noqa: E402
+import numpy as np  # noqa: E402
 
-# --- Toggle: mission time source ---
-READ_MISSION_TIMES_FROM_SPREADSHEET = True
-SPREADSHEET_ID = "1mENfskg_jO_vJGFM5yonqPuf-wYUNmg26IPv3pOu3gg"
+from box_auto.utils import MISSION_DATA  # noqa: E402
+from box_auto.utils import inspection as ins  # noqa: E402
+from box_auto.utils.overview_video import HELD_BACK, PartOut, Stream, VideoOut, held_messages, part_frames, cloud_xyz, decode, figure_rgb, interval  # noqa: E402
 
-# --- Global Matplotlib Settings ---
-plt.rcParams.update(
-    {
-        "font.family": "sans-serif",
-        "font.sans-serif": ["Roboto"],
-        "font.size": 12,
-        "axes.titlesize": 14,
-        "axes.labelsize": 12,
-        "axes.titlepad": 10,
-        "figure.facecolor": "white",
-        "figure.edgecolor": "white",
-        "text.color": "#757575",  # Default text color for all text
-        "axes.labelcolor": "#757575",  # Axes labels
-        "axes.titlecolor": "#5e5e5e",  # Axes titles
-        "xtick.color": "#757575",  # X tick labels
-        "ytick.color": "#757575",  # Y tick labels
-    }
-)
-
-# Increase default whitespace (if desired)
-plt.rcParams["figure.subplot.left"] = 0.1
-plt.rcParams["figure.subplot.right"] = 0.9
-plt.rcParams["figure.subplot.top"] = 0.9
-plt.rcParams["figure.subplot.bottom"] = 0.1
-
-# --- Constants ---
-ROS_BAG_PATHS = [
-    get_bag("*_jetson_hdr_front_anon.bag"),
-    get_bag("*_jetson_hdr_right_anon.bag"),
-    get_bag("*_jetson_hdr_left_anon.bag"),
-    get_bag("*_nuc_livox_ready.bag"),
-    get_bag("*_nuc_hesai_ready.bag"),
-    get_bag("*_lpc_state_estimator.bag"),
-]  # List of bag files
-ODOM_BAG_PATH = get_bag("*_lpc_state_estimator.bag")
+CAMERAS = (("Left", "*_jetson_hdr_left_anon.bag", "/gt_box/hdr_left/image_raw/compressed"),
+           ("Front", "*_jetson_hdr_front_anon.bag", "/gt_box/hdr_front/image_raw/compressed"),
+           ("Right", "*_jetson_hdr_right_anon.bag", "/gt_box/hdr_right/image_raw/compressed"))
+LIVOX = ("*_nuc_livox_ready.bag", "/gt_box/livox/lidar")
+HESAI = ("*_nuc_hesai_ready.bag", "/gt_box/hesai/points")
+LEG_ODOMETRY = ("*_lpc_state_estimator.bag", "/state_estimator/pose_in_odom")
+PANEL, WHITE, TEXT = "#dde9eb", "white", "#757575"
+RANGE, HEIGHTS = 40, (-5, 5)  # m around the Hesai; colour scale of the heights
 
 
-def get_time_bounds_from_bags(bag_paths):
-    """
-    Returns (start_time, stop_time) in seconds, using the minimum start and maximum end time
-    across all provided bag files.
-    """
-    starts = []
-    ends = []
-    for p in bag_paths:
-        if p is None:
-            continue
-        with rosbag.Bag(p) as bag:
-            starts.append(bag.get_start_time())
-            ends.append(bag.get_end_time())
-    if not starts or not ends:
-        raise RuntimeError("No valid bag paths found to compute time bounds.")
-    return float(min(starts)), float(max(ends))
+def panel(ax, title, limits=None):
+    ax.set_title(title, fontsize=18, color="#5e5e5e")
+    ax.set_facecolor(PANEL)
+    ax.grid(True, linestyle="-", color=WHITE, alpha=1.0)
+    ax.set_axisbelow(True)
+    for spine in ax.spines.values():
+        spine.set_visible(False)
+    if limits:
+        ax.set_xlim(*limits[0])
+        ax.set_ylim(*limits[1])
+    ax.set_xlabel("X (m)", color=TEXT)
+    ax.set_ylabel("Y (m)", color=TEXT)
+    ax.tick_params(colors=TEXT)
 
 
-tf_listener = BagTfTransformer(get_bag("*_tf_static_start_end.bag"))
-try:
-    trans, quat = tf_listener.lookupTransform("livox_lidar", "hesai_lidar", None, latest=True)
-except Exception as e:
-    print(f"Transform lookup failed: {e}")
-    exit(-1)
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("--mission-data", type=Path, default=Path(MISSION_DATA))
+    parser.add_argument("--output", type=Path, help="mp4 path (default <mission>/overview/<prefix>_preview_video.mp4)")
+    parser.add_argument("--step", type=float, default=0.5, help="mission seconds between frames")
+    parser.add_argument("--fps", type=float, default=10.0)
+    parser.add_argument("--part", type=int, help="draw only this part of the frames (0-based) into --output, lossless "
+                        "(overview_video.render_in_parts joins the parts)")
+    parser.add_argument("--parts", type=int, default=1)
+    args = parser.parse_args(argv)
+    mission = args.mission_data
+    output = args.output or mission / "overview" / f"{ins.mission_prefix(mission)}_preview_video.mp4"
 
-rotation = R.from_quat(quat)  # Create rotation object from quaternion
+    cameras = [(title, ins.find(mission, pattern, required=False), topic) for title, pattern, topic in CAMERAS]
+    livox, hesai = ins.find(mission, LIVOX[0], required=False), ins.find(mission, HESAI[0], required=False)
+    legs = ins.find(mission, LEG_ODOMETRY[0], required=False)
+    inputs = [path for path in [bag for _, bag, _ in cameras] + [livox, hesai] if path]
+    if not inputs:
+        raise SystemExit("No HDR or lidar inputs for the preview")
+    start, stop, source = interval(mission, inputs)
+    times = np.arange(start, stop, args.step)
+    print(f"Preview {output.name}: {len(times)} frames, {stop - start:.0f} s of the mission ({source})")
 
-n = Path(ROS_BAG_PATHS[0]).stem
-MISSION_NAME = n[: n.find("_")]
+    odometry = ins.read_odometry(legs, LEG_ODOMETRY[1]) if legs else None
+    if odometry is not None:
+        path, _ = odometry.at(times)
+        path = path - path[0]
+        middle = (path[:, :2].min(0) + path[:, :2].max(0)) / 2
+        half = 0.55 * max(np.ptp(path[:, 0]), np.ptp(path[:, 1]), 5.0)  # square, 10 % margin
+        path_limits = tuple((m - half, m + half) for m in middle)
+    tf_bags = [path for path in (ins.find(mission, "*_tf_minimal.bag", required=False),
+                                 ins.find(mission, "*_tf_model.bag", required=False)) if path]
+    livox_in_hesai = ins.StaticTree(tf_bags).transform("hesai_lidar", "livox_lidar") if livox and hesai and tf_bags else None
 
-OUTPUT_VIDEO_PATH = Path(ARTIFACT_FOLDER) / "youtube" / f"{MISSION_NAME}.mp4"
-FRAME_SAVE_DIR = Path(ARTIFACT_FOLDER) / "youtube" / "frames"
-FRAME_SAVE_DIR.mkdir(parents=True, exist_ok=True)
+    frames = part_frames(len(times), args.part, args.parts) if args.part is not None else range(len(times))
+    begin = times[max(0, frames.start - HELD_BACK)] if len(frames) else start  # a part reads from its look-back on
+    streams = [Stream(bag, topic, begin) for _, bag, topic in cameras]
+    clouds = [Stream(livox, LIVOX[1], begin), Stream(hesai, HESAI[1], begin)]
 
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 12, "text.color": TEXT, "figure.facecolor": "white"})
+    fig = plt.figure(figsize=(19.2, 10.8), dpi=100)
+    grid = gridspec.GridSpec(3, 3, height_ratios=[1, 0.8, 0.2], wspace=0.02, hspace=0.1, left=0.03, right=0.97, top=0.97,
+                             bottom=0.03)
+    images = []
+    for column, (title, bag, _) in enumerate(cameras):
+        ax = fig.add_subplot(grid[0, column])
+        ax.set_title(title + " Image", fontsize=18, color="#5e5e5e")
+        ax.axis("off")
+        images.append(ax.imshow(np.full((640, 960, 3), 235, np.uint8)))
+        if bag is None:
+            ax.text(0.5, 0.5, "not recorded", transform=ax.transAxes, ha="center", va="center", fontsize=16, color=TEXT)
+    bottom = gridspec.GridSpecFromSubplotSpec(1, 3, subplot_spec=grid[1, :], wspace=0.25)
+    ax_path, ax_livox, ax_hesai = (fig.add_subplot(bottom[k]) for k in range(3))
+    norm = Normalize(*HEIGHTS)
+    panel(ax_path, "Leg Odometry", path_limits if odometry is not None else None)
+    ax_path.set_aspect("equal", adjustable="box")
+    trail = ax_path.scatter([], [], c=[], cmap="plasma", norm=norm, s=20.0, zorder=3)
+    if odometry is None:
+        ax_path.text(0.5, 0.5, "no leg odometry\n(box-only recording)", transform=ax_path.transAxes, ha="center", va="center")
+    scatters = []
+    for ax, title in ((ax_livox, "Livox Pointcloud"), (ax_hesai, "Hesai Pointcloud")):
+        panel(ax, title, ((-RANGE, RANGE), (-RANGE, RANGE)))
+        ax.set_xticks(np.arange(-RANGE, RANGE + 1, 10))
+        ax.set_yticks(np.arange(-RANGE, RANGE + 1, 10))
+        scatters.append(ax.scatter([], [], c=[], cmap="plasma", norm=norm, s=0.3, zorder=3))
+    bar = fig.colorbar(plt.cm.ScalarMappable(norm=norm, cmap="plasma"), cax=fig.add_axes([0.2, 0.06, 0.6, 0.006]),
+                       orientation="horizontal")
+    bar.outline.set_visible(False)
+    bar.set_label("Heights (m)", fontsize=10)
+    clock = fig.text(0.96, 0.05, "", ha="right", va="bottom", fontsize=16, color="#4a4a4a",
+                     bbox=dict(boxstyle="round,pad=0.6", edgecolor="none", facecolor=PANEL, alpha=0.7))
 
-def find_first_movement_timestamp_and_bounds(rosbag_path, distance_threshold=1.0, video_duration_seconds=np.inf):
-    started_moving_ts = -1
-    min_x, max_x, min_y, max_y = float("inf"), -float("inf"), float("inf"), -float("inf")
-    first_z = None
+    def show(image, picture):
+        image.set_data(picture)
+        image.set_extent((-0.5, picture.shape[1] - 0.5, picture.shape[0] - 0.5, -0.5))
 
-    with rosbag.Bag(rosbag_path) as bag:
-        # Get the first pose to use as reference
-        initial_x = initial_y = initial_z = None
-        for _topic, msg, t in bag.read_messages(topics=["/state_estimator/pose_in_odom"]):
-            initial_x = msg.pose.pose.position.x
-            initial_y = msg.pose.pose.position.y
-            initial_z = msg.pose.pose.position.z
-            first_z = initial_z  # sensible default if no movement is detected
-            break
-
-        if initial_x is None:
-            return -1, max_x, min_x, max_y, min_y, first_z
-
-        # Analyze all poses to find when robot moves beyond threshold
-        for _topic, msg, t in bag.read_messages(topics=["/state_estimator/pose_in_odom"]):
-            current_x = msg.pose.pose.position.x
-            current_y = msg.pose.pose.position.y
-            current_z = msg.pose.pose.position.z
-
-            distance = np.sqrt(
-                (current_x - initial_x) ** 2 + (current_y - initial_y) ** 2 + (current_z - initial_z) ** 2
-            )
-
-            if distance > distance_threshold and started_moving_ts == -1:
-                print("Robot started moving at time: ", t.to_sec())
-                started_moving_ts = t.to_sec()
-                first_z = current_z
-
-            if started_moving_ts != -1:
-                if t.to_sec() - started_moving_ts > video_duration_seconds:
-                    break
-                if current_x < min_x:
-                    min_x = current_x
-                if current_x > max_x:
-                    max_x = current_x
-                if current_y < min_y:
-                    min_y = current_y
-                if current_y > max_y:
-                    max_y = current_y
-
-    return started_moving_ts, max_x, min_x, max_y, min_y, first_z
-
-
-class VideoGenerator:
-    def __init__(self, bag_paths):
-        self.bag_paths = bag_paths
-        self.generator = RosbagMessageGenerator(bag_paths)
-        # Create sorted message queues for each topic type
-        self.hdr_front_queue = SortedDict()
-        self.hdr_left_queue = SortedDict()
-        self.hdr_right_queue = SortedDict()
-        self.hesai_queue = SortedDict()
-        self.livox_queue = SortedDict()
-        self.pose_queue = SortedDict()
-        self.ap20_queue = SortedDict()
-        self.bridge = CvBridge()
-
-    def _add_to_queue(self, topic, msg, t):
-        timestamp = t.to_sec()
-        if "/gt_box/hdr_front/image_raw/compressed" == topic:
-            self.hdr_front_queue[timestamp] = (topic, msg, t)
-        elif "/gt_box/hdr_left/image_raw/compressed" == topic:
-            self.hdr_left_queue[timestamp] = (topic, msg, t)
-        elif "/gt_box/hdr_right/image_raw/compressed" == topic:
-            self.hdr_right_queue[timestamp] = (topic, msg, t)
-        elif "/gt_box/hesai/points" == topic:
-            self.hesai_queue[timestamp] = (topic, msg, t)
-        elif "/gt_box/livox/lidar" == topic:
-            self.livox_queue[timestamp] = (topic, msg, t)
-        elif "/state_estimator/pose_in_odom" == topic:
-            self.pose_queue[timestamp] = (topic, msg, t)
-        elif "/gt_box/ap20/position_debug" == topic:
-            self.ap20_queue[timestamp] = (topic, msg, t)
-
-    def _find_closest_message_and_convert(self, target_time, queue, max_diff=0.1, convert=False):
-        if not queue:
-            return None
-
-        closest_time = min(queue.keys(), key=lambda x: abs(x - target_time))
-        if abs(closest_time - target_time) <= max_diff:
-            for time in list(queue.keys()):
-                if time < closest_time:
-                    del queue[time]
-
-            if convert:
-                res = self.convert(queue.pop(closest_time))  # returns x,y,z tuple OR (3,N) pointcloud
-                point = np.array(res)
-                transformed_point = (rotation.apply(point.T) + trans).T
-                return transformed_point
-
-            return self.convert(queue.pop(closest_time))
-        return None
-
-    def convert(self, full_msg):
-        topic, msg, t = full_msg
-        if "CompressedImage" in str(type(msg)):
-            cv_image = self.bridge.compressed_imgmsg_to_cv2(msg, desired_encoding="rgb8")
-            return cv_image
-        elif "Image" in str(type(msg)):
-            cv_image = self.bridge.imgmsg_to_cv2(msg, desired_encoding="rgb8")
-            return cv_image
-        elif "PointCloud2" in str(type(msg)):
-            pc_data = ros_numpy.point_cloud2.pointcloud2_to_array(msg)
-            point_cloud = np.vstack((pc_data["x"], pc_data["y"], pc_data["z"]))
-            return point_cloud
-        elif "PoseWithCovarianceStamped" in str(type(msg)):
-            x = msg.pose.pose.position.x
-            y = msg.pose.pose.position.y
-            z = msg.pose.pose.position.z
-            return x, y, z
-        elif "PointStamped" in str(type(msg)):
-            x = msg.point.x
-            y = msg.point.y
-            z = msg.point.z
-            return x, y, z
-        else:
-            return topic, msg, t
-
-    def process(self):
-        last_hdr_timestamp = -1
-        secs_between_frames = 0.5
-        i = 0
-        FPS = 10
-        H, W = 1080, 1920
-
-        # --- Determine mission start/stop time ---
-        if READ_MISSION_TIMES_FROM_SPREADSHEET:
-            _, MISSION_DATA = read_sheet_data(SPREADSHEET_ID)
-            start_time = float(MISSION_DATA[MISSION_NAME]["mission_start_time"])
-            stop_time = float(MISSION_DATA[MISSION_NAME]["mission_stop_time"])
-        else:
-            start_time, stop_time = get_time_bounds_from_bags(self.bag_paths)
-
-        print(f"Start time: {start_time}, Stop time: {stop_time}")
-
-        MAX_FRAMES = int(np.ceil((stop_time - start_time) / secs_between_frames))
-
-        robot_start_moving_time_in_s, max_x, min_x, max_y, min_y, first_z = find_first_movement_timestamp_and_bounds(
-            ODOM_BAG_PATH, distance_threshold=1.0, video_duration_seconds=MAX_FRAMES * secs_between_frames
-        )
-
-        robot_start_moving_time_in_s = start_time  # Add some buffer time
-
-        x_spread = max_x - min_x
-        y_spread = max_y - min_y
-        adjusted_min_x = np.floor(0 - 0.1 * x_spread)
-        adjusted_max_x = np.ceil(x_spread * 1.1)
-        adjusted_min_y = np.floor(0 - 0.1 * y_spread)
-        adjusted_max_y = np.ceil(y_spread * 1.1)
-        tick_spread_x = np.ceil(x_spread / 10) if np.isfinite(x_spread) else 1.0
-        tick_spread_y = np.ceil(y_spread / 10) if np.isfinite(y_spread) else 1.0
-
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        video_writer = cv2.VideoWriter(str(OUTPUT_VIDEO_PATH), fourcc, FPS, (W, H))
-        cumulative_poses = []
-
-        try:
-            for topic, message, timestamp in self.generator:
-                if timestamp.to_sec() < start_time:
-                    print(timestamp.to_sec(), start_time)
+    if len(frames) and frames.start:  # the images a run from the first frame would hold here
+        for image, message in zip(images, held_messages(streams, times, frames.start)):
+            picture = decode(message, reduce=2) if message is not None else None
+            if picture is not None:
+                show(image, picture)
+    video = PartOut(output, args.fps, (1920, 1080)) if args.part is not None else VideoOut(output, args.fps, (1920, 1080), len(times))
+    try:
+        for i in frames:
+            t = times[i]
+            for image, stream in zip(images, streams):
+                message = stream.at(t)
+                if message is not None:
+                    picture = decode(message, reduce=2)
+                    if picture is not None:
+                        show(image, picture)
+            for k, (scatter, stream) in enumerate(zip(scatters, clouds)):
+                message = stream.at(t)
+                if message is None:
+                    scatter.set_offsets(np.empty((0, 2)))
                     continue
-                if timestamp.to_sec() > stop_time:
-                    break
-
-                self._add_to_queue(topic, message, timestamp)
-                if topic == "/gt_box/hdr_front/image_raw/compressed" and len(self.hdr_front_queue) > 1:
-                    _k, v = self.hdr_front_queue.popitem(0)
-                    target_time_in_s = v[2].to_sec()
-
-                    if target_time_in_s - last_hdr_timestamp > secs_between_frames:
-                        last_hdr_timestamp = target_time_in_s
-                        print("Next frame found")
-                    else:
-                        continue
-
-                    i += 1
-                    if i >= MAX_FRAMES:
-                        print("Exit max frames", flush=True)
-                        break
-                    print(f"{i}/{MAX_FRAMES}")
-
-                    front_image = self.convert(v)
-                    left_image = self._find_closest_message_and_convert(target_time_in_s, self.hdr_left_queue)
-                    right_image = self._find_closest_message_and_convert(target_time_in_s, self.hdr_right_queue)
-                    livox = self._find_closest_message_and_convert(target_time_in_s, self.livox_queue, convert=True)
-                    hesai = self._find_closest_message_and_convert(target_time_in_s, self.hesai_queue)
-                    pose = self._find_closest_message_and_convert(target_time_in_s, self.pose_queue)
-
-                    if pose is not None and first_z is not None and np.isfinite(min_x) and np.isfinite(min_y):
-                        x = pose[0] - min_x
-                        y = pose[1] - min_y
-                        z = pose[2] - first_z
-                        cumulative_poses.append((x, y, z))
-
-                    # --- Create Figure using GridSpec ---
-                    fig = plt.figure(figsize=(W / 100, H / 100), dpi=100)
-                    # We'll use 3 rows:
-                    #   Row 0: Top images (3 columns)
-                    #   Row 1: Bottom plots (3 columns) – same height for all
-                    #   Row 2: A small row for the common horizontal colorbar
-                    gs = gridspec.GridSpec(3, 3, height_ratios=[1, 0.8, 0.2])
-                    gs.update(wspace=0.02, hspace=0.1)
-                    plt.subplots_adjust(left=0.03, right=0.97, top=0.97, bottom=0.03)
-
-                    # Top row: Image panels
-                    top_left_ax = fig.add_subplot(gs[0, 0])
-                    top_middle_ax = fig.add_subplot(gs[0, 1])
-                    top_right_ax = fig.add_subplot(gs[0, 2])
-
-                    for ax, title, img in zip(
-                        [top_left_ax, top_middle_ax, top_right_ax],
-                        ["Left Image", "Front Image", "Right Image"],
-                        [left_image, front_image, right_image],
-                    ):
-                        ax.imshow(img)
-                        ax.set_title(title, fontsize=18)
-                        ax.axis("off")
-
-                    # Bottom row (row 1): Other plots
-                    S = 40
-                    light_blue = "#dde9eb"  # Very light blue background
-                    white = "white"  # White grid lines
-
-                    bottom_gs = gridspec.GridSpecFromSubplotSpec(1, 3, subplot_spec=gs[1, :], wspace=0.25)
-                    ax_traj = fig.add_subplot(bottom_gs[0])
-                    ax_traj_pos = ax_traj.get_position()
-                    ax_traj.set_position([ax_traj_pos.x0 + 0.02, ax_traj_pos.y0, ax_traj_pos.width, ax_traj_pos.height])
-                    ax_livox = fig.add_subplot(bottom_gs[1])
-                    ax_hesai = fig.add_subplot(bottom_gs[2])
-                    ax_hesai_pos = ax_hesai.get_position()
-                    ax_hesai.set_position(
-                        [ax_hesai_pos.x0 - 0.02, ax_hesai_pos.y0, ax_hesai_pos.width, ax_hesai_pos.height]
-                    )
-
-                    # Bottom Left: Trajectory / Other Information
-                    ax_traj.set_xlim(adjusted_min_x, adjusted_max_x)
-                    ax_traj.set_ylim(adjusted_min_y, adjusted_max_y)
-                    ax_traj.set_xticks(np.arange(adjusted_min_x, adjusted_max_x, tick_spread_x))
-                    ax_traj.set_yticks(np.arange(adjusted_min_y, adjusted_max_y, tick_spread_y))
-                    ax_traj.grid(True, linestyle="-", color=white, alpha=1.0)
-                    ax_traj.set_facecolor(light_blue)
-                    ax_traj.set_title("Leg Odometry", fontsize=18)
-                    ax_traj.set_xlabel("X (m)")
-                    ax_traj.set_ylabel("Y (m)")
-                    for spine in ax_traj.spines.values():
-                        spine.set_visible(False)
-                    if cumulative_poses:
-                        x, y, z = zip(*cumulative_poses)
-                        ax_traj.scatter(x, y, c=z, cmap="plasma", s=20.0, vmin=-5, vmax=5, zorder=3)
-
-                    # Bottom Middle: Livox Pointcloud
-                    if livox is not None:
-                        x, y, z = livox
-                        _ = ax_livox.scatter(x, y, c=z, cmap="plasma", s=0.3, vmin=-5, vmax=5, zorder=3)
-                    else:
-                        _ = ax_livox.scatter([], [])
-                    ax_livox.set_xlim(-S, S)
-                    ax_livox.set_ylim(-S, S)
-                    ax_livox.set_xticks(np.arange(-S, S + 1, 10))
-                    ax_livox.set_yticks(np.arange(-S, S + 1, 10))
-                    ax_livox.grid(True, linestyle="-", color=white, alpha=1.0)
-                    ax_livox.set_facecolor(light_blue)
-                    ax_livox.set_title("Livox Pointcloud", fontsize=18)
-                    ax_livox.set_xlabel("X (m)")
-                    ax_livox.set_ylabel("Y (m)")
-                    for spine in ax_livox.spines.values():
-                        spine.set_visible(False)
-
-                    # Bottom Right: Hesai Pointcloud
-                    if hesai is not None:
-                        x, y, z = hesai
-                        _ = ax_hesai.scatter(x, y, c=z, cmap="plasma", s=0.3, vmin=-5, vmax=5)
-                    else:
-                        _ = ax_hesai.scatter([], [])
-                    ax_hesai.set_xlim(-S, S)
-                    ax_hesai.set_ylim(-S, S)
-                    ax_hesai.set_xticks(np.arange(-S, S + 1, 10))
-                    ax_hesai.set_yticks(np.arange(-S, S + 1, 10))
-                    ax_hesai.grid(True, linestyle="-", color=white, alpha=1.0)
-                    ax_hesai.set_facecolor(light_blue)
-                    ax_hesai.set_title("Hesai Pointcloud", fontsize=18)
-                    ax_hesai.set_xlabel("X (m)")
-                    ax_hesai.set_ylabel("Y (m)")
-                    for spine in ax_hesai.spines.values():
-                        spine.set_visible(False)
-
-                    # --- Create a common horizontal colorbar ---
-                    norm = Normalize(vmin=-5, vmax=5)
-                    sm = plt.cm.ScalarMappable(cmap="plasma", norm=norm)
-                    sm.set_array([])
-
-                    cax = fig.add_axes([0.2, 0.06, 0.6, 0.006])
-                    cbar = fig.colorbar(sm, cax=cax, orientation="horizontal")
-                    cbar.outline.set_visible(False)
-                    cbar.set_label("Heights (m)", fontsize=10)
-
-                    # Calculate elapsed time in seconds
-                    elapsed_time = target_time_in_s - robot_start_moving_time_in_s
-
-                    # Add a text annotation in the top right corner of the figure
-                    fig.text(
-                        0.96,
-                        0.05,
-                        f"{elapsed_time:.2f} s",
-                        ha="right",
-                        va="bottom",
-                        fontsize=16,
-                        color="#4a4a4a",
-                        bbox=dict(boxstyle="round,pad=0.6", edgecolor="none", facecolor=light_blue, alpha=0.7, pad=5),
-                    )
-
-                    # --- Adjust Layout & Save Figure ---
-                    plt.tight_layout(pad=3)
-                    path = str(FRAME_SAVE_DIR / f"{i:06d}.png")
-                    plt.savefig(path)
-                    plt.close(fig)
-
-                    frame = cv2.imread(path)
-                    video_writer.write(frame)
-
-        except Exception as e:
-            print(e)
-        finally:
-            video_writer.release()
+                points = cloud_xyz(message)
+                if k == 0 and livox_in_hesai is not None:
+                    points = ins.apply(livox_in_hesai, points)
+                scatter.set_offsets(points[:, :2])
+                scatter.set_array(points[:, 2])
+            if odometry is not None:
+                trail.set_offsets(path[: i + 1, :2])
+                trail.set_array(path[: i + 1, 2])
+            clock.set_text(f"{t - start:.2f} s")
+            video.write(figure_rgb(fig))
+            if i % 100 == 0:
+                print(f"{i}/{len(times)}", flush=True)
+    finally:
+        for stream in streams + clouds:
+            stream.close()
+    path_out, poster = video.close()
+    print(f"Wrote {path_out} ({video.codec}, {video.count} frames)" + (f" and {poster.name}" if poster else ""))
+    return 0
 
 
-# Example usage:
 if __name__ == "__main__":
-    generator = VideoGenerator(ROS_BAG_PATHS)
-    generator.process()
+    raise SystemExit(main())

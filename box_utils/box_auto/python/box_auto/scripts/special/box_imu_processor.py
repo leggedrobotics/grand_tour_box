@@ -1,6 +1,12 @@
 #!/usr/bin/env python3
-import gspread
-import pathlib
+"""Legacy STIM post-processing (C++ post_processor_node): adds one constant time offset to every STIM stamp and
+replaces the working copy's *_jetson_stim.bag with the result.
+
+The offset comes from the recording's stim entry in the mission registry (box_auto/cfg/missions.yaml, offset_ns: the
+slips before the recording started), or --stim-offset-ms. The node cannot undo FIFO slips during a recording, so an
+entry with slips is refused: the ledger's imu_intrinsics stage (update_imu_intrinsics.py) applies both. Do not run
+both on one working copy: the offset would be added twice.
+"""
 from time import sleep
 from box_auto.utils import (
     WS,
@@ -9,43 +15,24 @@ from box_auto.utils import (
     kill_roscore,
     upload_bag,
     run_ros_command,
-    BOX_AUTO_DIR,
 )
+from box_auto.utils import mission_registry
 from pathlib import Path
 import argparse
 import shutil
 import os
 
 
-def read_stim_time_offset(date_str):
-    gc = gspread.service_account(
-        filename=pathlib.Path(BOX_AUTO_DIR) / "../.." / ".secrets/halogen-oxide-451108-u4-67f470bcc02e.json"
-    )
-
-    # Open the Google Sheet
-    sheet = gc.open_by_key("1mENfskg_jO_vJGFM5yonqPuf-wYUNmg26IPv3pOu3gg")
-    worksheet = sheet.worksheet("mission_overview")
-
-    # Read data from A1 to Z500 (all data)
-    data = worksheet.get_all_values("A1:Z500")
-
-    # Find the row where the first column entry matches date_str
-    target_row = None
-    for _, row in enumerate(data):
-        if row[0] == date_str:
-            target_row = row
-            break
-
-    if target_row is None:
-        raise ValueError(f"No row found with date_str: {date_str}")
-
-    header_row = data[0]
-    try:
-        column_index = header_row.index("stim320-imu_mean")
-    except ValueError:
-        raise ValueError("Column 'stim320-imu_mean' not found in header row")
-
-    return float(target_row[column_index])
+def stim_offset_ms(mission):
+    """The registry's constant STIM offset for this working copy, in ms."""
+    key, entry = mission_registry.entry_for(mission)
+    stim = (entry or {}).get("stim")
+    if not stim or stim.get("offset_ns") is None:
+        raise ValueError(f"No stim.offset_ns in the mission registry for {mission} (entry {key}); set it or pass --stim-offset-ms")
+    if stim.get("slips"):
+        raise ValueError(f"Registry entry {key} lists {len(stim['slips'])} STIM slips during the recording; this constant-offset "
+                         "processor cannot undo them: use update_imu_intrinsics.py")
+    return stim["offset_ns"] / 1e6
 
 
 if __name__ == "__main__":
@@ -56,6 +43,7 @@ if __name__ == "__main__":
         default="boxi_imu_processor",  # boxi_imu_processor
         help="The name of the configuration file. Default is 'boxi_imu_processor'.",
     )
+    parser.add_argument("--stim-offset-ms", type=float, help="Constant offset to add, in ms (default: the mission registry)")
     args = parser.parse_args()
     print(f"Using configuration: {args.config_name}")
 
@@ -71,16 +59,8 @@ if __name__ == "__main__":
         os.remove(global_outbag_path)
         print(f"Removed existing file: {global_outbag_path}")
 
-    try:
-        date_str = [(str(s.name)).split("_")[0] for s in Path(MISSION_DATA).glob(bag_pattern)][0]
-    except:
-        raise FileNotFoundError(f"No bag found with pattern: {bag_pattern}")
-
-    # Read timeoffset from mission data
-    topic_name = "/gt_box/stim320/imu"  # Topic name to extract
-
-    # Read the timeoffset from the Google Sheet
-    timeoffset = read_stim_time_offset(date_str)
+    timeoffset = args.stim_offset_ms if args.stim_offset_ms is not None else stim_offset_ms(MISSION_DATA)
+    print(f"STIM time offset to add: {timeoffset:+.3f} ms")
 
     kill_roscore()
     run_ros_command(

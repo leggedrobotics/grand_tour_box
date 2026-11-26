@@ -1,0 +1,69 @@
+# First three local RAW-processing stages. See POSTPROCESSING.md.
+# All services are opt-in. Run one named service at a time for manual review.
+x-processing: &processing
+  image: grandtour-postprocessing:local
+  build:
+    context: ../docker/postprocessing
+    dockerfile: Dockerfile
+  pull_policy: never
+  profiles: [processing]
+  user: "${GT_UID:?Set GT_UID in postprocessing.env}:${GT_GID:?Set GT_GID in postprocessing.env}"
+  init: true
+  restart: "no"
+  network_mode: none
+  working_dir: /mission
+  environment:
+    MISSION_DATA: /mission
+    KLEINKRAM_ACTIVE: "False"
+    WS: /opt/grandtour_ws
+    ROS_HOME: /tmp/ros
+    XDG_CACHE_HOME: /tmp/cache
+    PYTHONDONTWRITEBYTECODE: "1"
+    PYTHONUNBUFFERED: "1"
+    OPENBLAS_NUM_THREADS: "1"
+    # Compose captures streams without a terminal; keep status labels colored.
+    FORCE_COLOR: "${GT_FORCE_COLOR:-1}"
+  volumes:
+    # Full disposable WORKING COPY only. RAW and backup directories are not mounted.
+    - type: bind
+      source: "${GT_WORK_DIR:?Set GT_WORK_DIR to an existing full working copy}"
+      target: /mission
+      bind:
+        create_host_path: false
+    # Use this checkout, including local fixes, without writing into its source tree.
+    - type: bind
+      source: "${GT_REPO_DIR:-../../..}"
+      target: /opt/grandtour_ws/src/grand_tour_box
+      read_only: true
+      bind:
+        create_host_path: false
+
+services:
+  hdr_convert:
+    <<: *processing
+    command:
+      - python3
+      - /opt/grandtour_ws/src/grand_tour_box/box_utils/box_auto/python/box_auto/scripts/general/mcap_to_rosbag.py
+
+  merge_mission:
+    <<: *processing
+    depends_on:
+      hdr_convert:
+        condition: service_completed_successfully
+    command:
+      - python3
+      - /opt/grandtour_ws/src/grand_tour_box/box_utils/box_auto/python/box_auto/scripts/general/merge_mission.py
+      - --overwrite
+      - "False"
+      - --upload
+      - "No"
+
+  hdr_process:
+    <<: *processing
+    depends_on:
+      merge_mission:
+        condition: service_completed_successfully
+    # Defaults retain source bags and enforce timestamp validation.
+    command:
+      - python3
+      - /opt/grandtour_ws/src/grand_tour_box/box_utils/box_auto/python/box_auto/scripts/camera/combined_hdr_camera_processing.py

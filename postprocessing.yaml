@@ -1,0 +1,5 @@
+# High-level dataset settings, read by the public TF post-processing stage.
+# Copy this file into a dataset's working directory for per-dataset settings,
+# or select another copy with --dataset-config /path/to/postprocessing.yaml.
+robot_type: anymal  # The only supported robot type; other values are rejected.
+radar: false       # Set true to connect radar using the existing Chiyun calibration.

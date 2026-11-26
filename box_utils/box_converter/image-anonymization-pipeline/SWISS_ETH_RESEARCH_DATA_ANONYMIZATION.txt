@@ -1,0 +1,421 @@
+SWISS AND ETH ZURICH RESEARCH DATASET ANONYMIZATION
+GrandTour / Boxi: requirements, existing implementation, and remaining work
+Prepared: 9 September 2026
+
+This report concerns recordings collected for a research project. It combines
+public Swiss and ETH guidance with inspection of the local GrandTour repository.
+References are provided as source names followed by their URLs in parentheses.
+Repository paths below are relative to the grand_tour_box repository root.
+
+1. THE CENTRAL ANSWER: GUARANTEE OR REASONABLE EFFORT?
+
+The Swiss standard is practical identifiability. It does not require a
+mathematical guarantee that identification is impossible under every conceivable
+future circumstance. However, a statement that the team spent reasonable effort
+on blurring does not, by itself, establish that the result is anonymous.
+
+The FDPIC defines anonymization as irreversible modification such that linking
+the data to a person would require "disproportionate effort." Footnote 14 explains
+that the assessment considers identification methods reasonably likely to be
+used, including their cost, time, available technology, and technological
+development. That effort concerns the party attempting identification, not the
+research team's anonymization workload. The same guidance recommends monitoring
+and reassessing residual identification risks.
+
+Source: FDPIC, Guide to Technical and Organisational Data Protection Measures,
+section 5.3 and footnote 14, pages 25-26, dated 15 January 2024
+(https://www.edoeb.admin.ch/dam/en/sd-web/eVhrh8wY3QcR/TOM_EN.pdf#page=25).
+
+For this project, the practical implication is to substantiate the effectiveness
+of the released output through validation and a documented risk assessment.
+An obvious missed face or readable plate can leave particular material
+identifiable despite strong average detector performance.
+
+The public ETH documents reviewed specify no universal detector recall target,
+permitted percentage of missed faces, mandatory model, pixel-block size, or
+requirement to inspect every frame manually. These findings are limited to the
+reviewed public documents; project-specific approval conditions may be stricter.
+
+2. WHAT THE RESEARCH PURPOSE CHANGES
+
+ETH Zurich is a federal institution. Its institutional processing is primarily
+subject to the Swiss federal framework; ETH also identifies circumstances in
+which the EU GDPR applies. The applicable framework for recordings outside
+Switzerland needs to be considered separately.
+
+Source: ETH Zurich, Data protection
+(https://ethz.ch/staffnet/en/service/legal-matters/datenschutz.html).
+
+The FDPIC distinguishes research whose purpose is unrelated to identifying
+particular people from person-focused research. For qualifying research, the
+Swiss FADP provides special provisions for federal bodies under Article 39.
+Personal data must be anonymized as soon as the purpose allows, and research
+results must be published in a form that prevents identification. The provisions
+also impose conditions on disclosure and onward sharing. Identifiable raw data
+remain subject to data-protection requirements during their handling.
+
+Source: FDPIC, Data protection in research outside the health sector
+(https://www.edoeb.admin.ch/de/datenschutz-in-der-forschung).
+
+Applied to GrandTour, robotics perception and state-estimation research may fit
+that non-person-focused purpose. This is an application of the guidance to the
+stated project objective, not a determination of its specific legal basis.
+Collection, internal processing, and dataset distribution must each be covered
+by the project's documented arrangements.
+
+3. SWISS AND ETH REQUIREMENTS TO ADDRESS
+
+A. Effective anonymization of the intended release
+
+ETH's definition includes identification through combinations of information.
+Consequently, face and plate masking must be assessed together with the remaining
+content and metadata. A project manager is responsible for compliance and for
+instructing the research team.
+
+Source: ETH Zurich, Data protection
+(https://ethz.ch/staffnet/en/service/legal-matters/datenschutz.html).
+
+For this dataset, possible identification routes include recognizable faces,
+readable plates, visible personal names, distinctive features, and combinations
+of imagery with place and time. Their presence and significance must be assessed
+in the actual release. A robot trajectory or a timestamp is not automatically
+personal data solely because it exists.
+
+ETH distinguishes technical data from personal data according to whether the
+information relates to an identified or identifiable natural person. The
+information owner must classify the information; ETH treats it as internal
+unless designated otherwise, and public classification requires authorization
+by the responsible authority.
+
+Source: ETH Zurich, Classification system
+(https://ethz.ch/staffnet/en/service/information-security/classification.html).
+
+B. Legal basis, transparency, consent, and ethics status
+
+Check the existing project approval and collection documentation for coverage
+of incidental bystanders and the proposed dataset distribution. ETH requires
+prior ethics review for research involving people or personal data within the
+relevant commission's remit. Research using anonymous data may be exempt;
+uncertain cases should be clarified with the commission. Because collection has
+already occurred, any unresolved approval issue needs to be discussed with ETH;
+later image masking does not establish prior approval.
+
+Source: ETH Zurich, Research involving humans and personal data
+(https://ethz.ch/staffnet/en/finance-and-controlling/compliance/forschung-mit-menschen-und-personendaten.html).
+
+Research participants normally receive understandable study information and
+provide documented consent. The appropriate arrangements for incidental public
+bystanders require assessment in the specific research context.
+
+Source: ETH Zurich, Informed consent
+(https://ethz.ch/en/research/ethics/ethics-commission/guidelines/informed-consent.html).
+
+The FDPIC's photographs guidance treats recognizable people in images as
+personal data and discusses image rights, publication consent, and exceptions.
+Those exceptions require contextual assessment. The page is general guidance;
+ETH's status as a federal research institution must also be considered.
+
+Source: FDPIC, Photos and privacy
+(https://www.edoeb.admin.ch/en/photos-and-privacy).
+
+C. Risk assessment and DPIA
+
+A Data Protection Impact Assessment is mandatory when processing may entail a
+high risk to people's personality or fundamental rights. The FDPIC identifies
+systematic, large-scale monitoring of public areas as one example. Whether
+GrandTour meets the trigger requires assessment of its scope, circumstances,
+purpose, and safeguards. The DPIA is intended to precede the relevant processing;
+the existing assessment and any changes to processing or sharing should be
+checked. High residual risk can require consultation with the FDPIC through the
+appropriate institutional process.
+
+Source: FDPIC, Data protection impact assessment
+(https://www.edoeb.admin.ch/en/data-protection-impact-assessment).
+
+D. Data management, documentation, and retention
+
+ETH expects a Data Management Plan for time-bounded projects within six months
+of their start, subject to stricter funder deadlines. The RDM Guidelines require
+documentation of processing and specified, updated access rights. They allow
+publication restrictions for legal, ethical, and contractual reasons. Research
+data generally have a minimum ten-year retention period, subject to applicable
+exceptions and other requirements. Define appropriate arrangements separately
+for the research record, identifiable originals, and temporary working copies.
+
+Source: ETH Zurich, RDM Guidelines, RSETHZ 414.2, Articles 4-7
+(https://rechtssammlung.sp.ethz.ch/Dokumente/414.2en.pdf).
+
+The DMP should identify protection measures, when anonymization occurs, and what
+happens to data after the project. ETH's DMP instructions also address separate
+storage of pseudonymization keys and restricted access to protected data.
+
+Source: ETH Library, Data Management Plan Instructions for ETH Zurich Researchers
+(https://unlimited.ethz.ch/spaces/DD/pages/194127978/Data%2BManagement%2BPlan%2BInstructions%2Bfor%2BETH%2BZurich%2BResearchers).
+
+E. Raw-data security and external services
+
+Protect identifiable source recordings, processing copies, and original-image
+previews with appropriate access controls. ETH advises using internal services
+where possible. External cloud services must be verified and approved for the
+intended purpose; otherwise they require an audit. The use of Kleinkram, cluster
+storage, external drives, or Hugging Face in code does not by itself establish
+the applicable service approval, encryption, location, or actual access rights.
+
+Source: ETH Zurich, Further information, research data storage
+(https://ethz.ch/en/research/ethics/ethics-commission/guidelines/information.html).
+
+F. Processing records, logging, and handling issues after release
+
+FDPIC guidance describes processing-record and automated-processing logging
+obligations for federal bodies. Their implementation may be institutional or
+platform-level. Confirm the responsible arrangements for the project.
+
+Source: FDPIC, Guide to Technical and Organisational Data Protection Measures,
+sections 4.4 and 4.9
+(https://www.edoeb.admin.ch/dam/en/sd-web/eVhrh8wY3QcR/TOM_EN.pdf#page=21).
+
+For the release workflow, a documented contact, correction, and removal process
+is a practical recommendation. Its operation should include locating affected
+files and distributing corrected versions when a privacy problem is confirmed.
+
+4. WHAT OTHER ETH DATASETS DOCUMENT
+
+MUSES documents a semi-automatic process: researchers manually marked
+recognizable faces and plates, refined masks with a tracker/segmenter, applied
+Gaussian blur, and individually checked images. This is evidence of one ETH
+dataset's practice, not a university-wide requirement to use that exact process.
+
+Source: MUSES paper, Appendix D, version 4 dated 30 September 2024
+(https://arxiv.org/html/2401.12761v4#A4).
+
+ACDC's declaration covers collection, storage, annotation, anonymization, and
+distribution. It offers a contact route for people who recognize themselves or
+their belongings and states that the corresponding images will be removed.
+
+Source: ACDC, Data Protection declaration
+(https://acdc.vision.ee.ethz.ch/dataprotection).
+
+5. EXISTING GRANDTOUR IMPLEMENTATION
+
+The findings below describe the reviewed local configuration and code paths.
+"Active" means selected by that configuration when the corresponding script is
+run. It does not mean that a job is currently running or that every published
+mission was verified to have completed that path.
+
+Pipeline directory:
+box_utils/box_converter/image-anonymization-pipeline/
+
+Main tracked entry point: anonymization.py
+- Selected by the Dockerfile and cluster submission script.
+- Downloads selected mission bags from Kleinkram.
+- Processes configured images, writes anonymized bags, and uploads results.
+- Loads ego_blur_face.jit and ego_blur_lp.jit from /models.
+- Uses CUDA when available and otherwise falls back to CPU.
+
+Local variant: anonimization_standalone.py
+- Processes one configured local bag and writes an _anon.bag output.
+- Requires CUDA and uses a Detectron2-exported inference interface.
+- Expects unsuffixed model filenames in the adjacent models directory.
+- Visualization is implemented but currently disabled.
+
+Local variant: anonimization_standalone_chat.py
+- Supports explicit Gen1 or Gen2 selection; Gen2 is currently selected.
+- Requires CUDA and loads the generation-specific model filenames.
+- Currently selects Alphasense and processes the full configured bag.
+- Saves before/after previews every 100 processed images, including class,
+  detection score, and threshold annotations.
+
+Both standalone scripts were untracked in Git at inspection. Their local model
+directory contains the Gen1 and Gen2 face/plate files, each about 420 MB. The
+selected pair therefore occupies about 840 MB on disk. Runtime GPU memory usage
+was not measured. Unsuffixed model files were absent from that local directory,
+so the older entry points require compatible model paths/files before use with
+this checkout. The Gen2 standalone filenames match the available files.
+
+Model identity
+
+The two detectors are Meta Project Aria EgoBlur models. The published architecture
+is Faster R-CNN with a ResNeXt-101-32x8 backbone. Inspection of the local archives
+also found Detectron2 feature-pyramid, proposal-generation, and box-detection
+components. The scripts perform inference rather than training.
+
+Source: EgoBlur paper
+(https://arxiv.org/html/2308.13093v2).
+Source: Official EgoBlur repository
+(https://github.com/facebookresearch/EgoBlur).
+
+Processing behavior
+
+- Each selected image is decoded and supplied at its decoded resolution; the
+  scripts do not explicitly resize it before detection.
+- Face detection runs first, followed by plate detection, one image at a time.
+  Gradients are disabled. The _chat.py variant shares the prepared input between
+  the two detectors.
+- Main pipeline and plain standalone thresholds: face > 0.40, plate > 0.85.
+- Current _chat.py thresholds: face > 0.51, plate > 0.85.
+- The optional additional NMS pass is implemented but disabled. Internal model
+  suppression remains active. The local Gen2 archives specify an internal score
+  threshold of 0.05, NMS IoU of 0.5, and up to 100 returned boxes per model before
+  the script's stricter filtering.
+- Retained face and plate rectangles are combined into a mask. Standalone
+  variants clip coordinates to the image; no additional box expansion is applied.
+- Active pixelation reduces the image to approximately one-tenth of its width
+  and height and enlarges it again, producing roughly 10-by-10-pixel blocks.
+  Only masked pixels are replaced. Gaussian blur is implemented but inactive.
+- Masking targets face and plate regions. Person bodies and vehicle bodies remain
+  visible. Their actual identification significance requires scene assessment.
+- Original image headers and bag timestamps are preserved; output bags use LZ4.
+- Messages outside the configured image-topic list are copied unchanged.
+- /n_detections counts connected groups of overlapping/touching boxes. It is not
+  a count of missed objects, a recall measurement, or a count of unique people.
+- Processing is independent per image; these scripts carry no tracking state
+  between frames.
+
+Configured coverage comprises five Alphasense streams, three HDR streams
+(left/front/right), and two ZED2i streams. All configured rotation flags are false.
+The standalone preview interval uses the combined processed-image count across
+selected topics; it does not ensure a representative sample from each camera.
+
+Code evidence: anonymization.py, model loading around lines 46-111, processing
+around lines 234-367, camera configuration around lines 373-420, and main/upload
+workflow around lines 510-550. Standalone _chat.py configuration is around lines
+29-73 and processing/preview selection around lines 996-1073.
+
+6. WHAT THE CURRENT CODE ESTABLISHES AND WHAT REMAINS UNVERIFIED
+
+Established: automated masking of detections in selected camera streams,
+generation of separate output bags, preserved synchronization information,
+detection-count messages, and sampled visual-review support in the Gen2 local
+variant.
+
+Not established: complete anonymization of the final dataset. The reviewed
+material contains no dataset-specific residual-identification measurement,
+documented privacy acceptance, or demonstrated review of every released stream.
+Sampling previews provides review material, not evidence that review occurred.
+The previews include original imagery and therefore need appropriate protection.
+
+The main anonymizer uploads after processing. Its upload verification checks
+upload state/hash; there is no privacy-review acceptance condition in that path.
+
+The Hugging Face exporter has existing release selection: it chooses release_*
+missions, and its upload call includes private=True. Repository creation and
+existing remote permissions are separate considerations; the actual access
+status was not inspected. The public GrandTour website also offers an access
+request process. These mechanisms exist, but do not establish the privacy status
+of every distributed file.
+
+Source: GrandTour project website
+(https://grand-tour.leggedrobotics.com/).
+Code evidence:
+box_utils/box_converter/huggingface-dataset-conversion/dataset_builder/__main__.py,
+around lines 114-139 and 170-202.
+
+The default exporter extracts images from configured release bags rather than
+running the anonymizer itself. Those bags use release names such as
+*_alphasense.bag. The absence of an _anon suffix does not prove their images are
+unprocessed: upstream lineage must be established. This review did not fully
+verify that lineage for actual released missions.
+
+The release configuration includes GNSS topics when available. The parser
+extracts geographic coordinates or ECEF positions and timestamps, and the writer
+stores the resulting values in exported arrays. This establishes preservation
+of contextual data, not that those values necessarily identify somebody.
+
+Code evidence:
+box_utils/box_converter/huggingface-dataset-conversion/configs/grandtour_release.yaml,
+image selection around line 234 and GNSS selection around lines 566-605;
+dataset_builder/message_parsing.py, around lines 161, 261, 446, and 486;
+dataset_builder/dataset_config.py, around lines 389 and 508;
+dataset_builder/build_data.py, around lines 118-155 and 275-287.
+
+The following were not verified: project legal/ethics documentation, collection
+notices or consent arrangements, DMP, DPIA determination, platform access logs,
+service approvals, raw-storage encryption/access controls, retention schedules,
+and any manual review performed outside these scripts. These may already exist
+elsewhere. Their absence from the reviewed code is not proof of non-compliance.
+
+7. ENGINEERING AND PROCESS WORK RECOMMENDED FROM THIS COMPARISON
+
+These are implementation recommendations for substantiating compliance. They
+are not a claim that Swiss law prescribes this particular software design.
+
+1. Assemble the existing project records. Confirm the legal basis, ethics
+   determination, information/consent arrangements, intended sharing, DMP, DPIA
+   decision, and approved storage. Resolve remaining questions through the
+   responsible ETH offices.
+
+2. Record release provenance. For each mission and camera stream, link source
+   recordings to anonymized outputs and final exports, including model hashes,
+   script/configuration version, topics, processing completion, and file hashes.
+   Reconcile actual bag contents against configured topic coverage.
+
+3. Validate final output under the dataset's conditions. Include each camera,
+   day/night scenes, near/distant objects, occlusions, reflections, and scenes
+   containing people or plates. Record missed detections and residual readability.
+   Include images with zero reported detections in the review. Examine successive
+   frames and overlapping camera views where they could reveal identity.
+
+4. Use the existing preview capability with a deliberate sampling plan. Account
+   for its global frame counter so that camera ordering cannot leave cameras
+   underrepresented. Correct discovered misses and evaluate mask strength. Adjust
+   thresholds or masking only where validation supports the change; current
+   settings alone do not prove either adequate or inadequate anonymization.
+
+5. Assess contextual identification. Review the combined image, location, time,
+   and other released information. Retain necessary scientific information with
+   documented justification, applying additional redaction or access restrictions
+   where the actual risk requires them.
+
+6. Connect release acceptance to the existing export/upload workflow. Record who
+   reviewed the release, the checks performed, unresolved cases, and disposition.
+   Protect raw data and original-image previews and apply the agreed retention
+   arrangements.
+
+7. Establish the contact and correction process for released versions. Record
+   reported issues, investigate them, and issue corrected or withdrawn material
+   when justified. Revisit the assessment when release scope or identification
+   capabilities materially change.
+
+8. HISTORICAL SPEED INFORMATION
+
+The pipeline README estimates 30-40 seconds of processing per second of mission
+time on one RTX 4090, across the relevant camera streams. This corresponds to:
+
+- 1 minute of mission time: approximately 30-40 minutes of processing.
+- 10 minutes: approximately 5-6.7 hours.
+- 1 hour: approximately 30-40 hours.
+- 32,000 mission seconds: approximately 267-356 hours. The README's 355-hour
+  estimate is near the upper end of that range.
+
+Saved profiling artifacts report:
+- RTX 4090: 100 processed images, 200 detector calls, 81.54% of total recorded
+  runtime within get_detections; pixelation accounts for 0.52%.
+- RTX 4060: 50 processed images, 100 detector calls, 88.10% within get_detections.
+
+These artifacts concern an earlier main-pipeline implementation and provide
+percentages/call counts without absolute elapsed times. They do not establish
+current FPS, a reliable 4090/4060 speed ratio, or Gen2 standalone throughput.
+No new runtime or accuracy benchmark was performed for this report.
+
+Local evidence: image-anonymization-pipeline/README.md, lines 88-96;
+image-anonymization-pipeline/profiling/rtx_4090.svg;
+image-anonymization-pipeline/profiling/rtx_4060.svg.
+
+9. LIMITS OF THIS REVIEW
+
+The report establishes selected local code behavior and summarizes the cited
+public guidance. It is not an inspection of all raw recordings, final published
+artifacts, or ETH's internal project records. No project approval or completed
+privacy assessment is inferred from the code.
+
+ETH's detailed research data-protection factsheet requires authentication and
+was not accessible during this review. Its contents are not represented as read.
+Project-specific conditions and departmental requirements remain to be checked
+against the team's existing records.
+
+Protected source: ETH Zurich, Data Protection in Research Projects factsheet
+(https://ethz.ch/content/dam/ethz/associates/services/organisation/Schulleitung/Generalsekretariat/dokumente_rechtsdienst/Dataprotection_Research_Final.pdf).
+
+The standalone scripts and the local model files were inspected in this working
+copy. The two standalone scripts were untracked at the time; their availability
+here should not be taken as evidence that they were part of an earlier release.

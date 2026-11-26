@@ -24,7 +24,7 @@ import torch
 import torchvision
 from kleinkram.models import Mission
 
-from bag_anonymization import process_bag
+from bag_anonymization import process_bag, inference_flip_for_bag
 
 
 logger = getLogger(__name__)
@@ -283,6 +283,7 @@ def anonymize_image_topics_in_bagfile(
     flip_images_for_inference: bool = False,
     head: Optional[int] = None,
 ) -> None:
+    flip_images_for_inference = inference_flip_for_bag(input_path, image_topics, flip_images_for_inference)
     process_bag(
         input_path,
         output_path,

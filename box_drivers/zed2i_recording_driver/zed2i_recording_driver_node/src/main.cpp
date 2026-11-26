@@ -1,14 +1,17 @@
 #include <ros/ros.h>
 #include <std_msgs/Float32.h>
+#include <std_msgs/Float64.h>
 #include <std_srvs/Trigger.h>
 #include <tf2_ros/static_transform_broadcaster.h>
 #include <zed2i_recording_driver_msgs/StartRecordingSVO.h>
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <zed2i_recording_driver/recording_session.hpp>
 #include <zed2i_recording_driver/sensor_messages.hpp>
+#include <zed2i_recording_driver/time_mapping.hpp>
 
 namespace {
 class ZedBackend : public zed_recording::RecordingBackend {
@@ -73,27 +76,23 @@ class ZedRecordingNode {
     else if (compression != "H264")
       throw std::runtime_error("compression must be H264 or H265");
 
-    sl::InitParameters params;
-    params.camera_resolution = resolutionFor(resolution, fps);
-    params.camera_fps = fps;
-    params.input.setFromCameraID(camera_id);
-    params.depth_mode = sl::DEPTH_MODE::NONE;
+    params_.camera_resolution = resolutionFor(resolution, fps);
+    params_.camera_fps = fps;
+    params_.input.setFromCameraID(camera_id);
+    params_.depth_mode = sl::DEPTH_MODE::NONE;
     // Match the wrapper pinned on main: ROS body axes, not SDK IMAGE axes.
-    params.coordinate_system = sl::COORDINATE_SYSTEM::RIGHT_HANDED_Z_UP_X_FWD;
-    params.coordinate_units = sl::UNIT::METER;
-    const auto error = camera_.open(params);
-    if (error != sl::ERROR_CODE::SUCCESS)
-      throw std::runtime_error(std::string("Cannot open ZED: ") + sl::toString(error).c_str());
+    params_.coordinate_system = sl::COORDINATE_SYSTEM::RIGHT_HANDED_Z_UP_X_FWD;
+    params_.coordinate_units = sl::UNIT::METER;
+    openCamera();
     const auto info = camera_.getCameraInformation();
-    if (info.camera_model != sl::MODEL::ZED2i) {
-      camera_.close();
-      throw std::runtime_error("This recorder's frame contract requires a ZED2i");
-    }
     session_.reset(new zed_recording::RecordingSession(backend_, uintmax_t(minimum_mb) * 1024 * 1024));
     hz_pub_ = nh_.advertise<std_msgs::Float32>("recording_hz", 10);
     imu_pub_ = nh_.advertise<sensor_msgs::Imu>("imu", 1000);
     mag_pub_ = nh_.advertise<sensor_msgs::MagneticField>("mag", 200);
     baro_pub_ = nh_.advertise<sensor_msgs::FluidPressure>("baro", 200);
+    // Host time minus SDK sensor time beyond the camera's usual delivery delay, in seconds (0 when the mapping is
+    // fresh). Non-zero only while a recording keeps a stale mapping; SVO frames of that stretch carry the same offset.
+    offset_pub_ = nh_.advertise<std_msgs::Float64>("time_mapping_offset", 10);
     if (publish_mag_ && info.sensors_configuration.magnetometer_parameters.isAvailable) {
       // SDK supplies magnetometer -> IMU. Keep main's calibrated camera -> IMU
       // TF; publish only this new child, with factory extrinsics in ROS axes/meters.
@@ -141,15 +140,63 @@ class ZedRecordingNode {
   }
 
  private:
+  void openCamera() {
+    const auto error = camera_.open(params_);
+    if (error != sl::ERROR_CODE::SUCCESS)
+      throw std::runtime_error(std::string("Cannot open ZED: ") + sl::toString(error).c_str());
+    if (camera_.getCameraInformation().camera_model != sl::MODEL::ZED2i) {
+      camera_.close();
+      throw std::runtime_error("This recorder's frame contract requires a ZED2i");
+    }
+  }
+
+  // Re-open the camera so the SDK maps its clock to the corrected host clock. Never during a recording: that would
+  // cut the SVO; the restart then waits for the stop. control_mutex_ must be held.
+  bool restartLocked(const std::string& reason) {
+    if (session_->status().active) {
+      if (!restart_pending_.exchange(true))
+        ROS_ERROR_STREAM("ZED time mapping: " << reason << " during a recording; correcting sensor stamps by the measured "
+                                              << "offset and restarting the camera after the recording stops");
+      return false;
+    }
+    std::lock_guard<std::mutex> camera_lock(camera_mutex_);
+    ROS_WARN_STREAM("ZED time mapping: " << reason << "; restarting the camera so its timestamps follow the host clock");
+    camera_.close();
+    try {
+      openCamera();
+    } catch (const std::exception& error) {
+      ROS_FATAL_STREAM("ZED restart failed: " << error.what());
+      ros::shutdown();
+      return false;
+    }
+    monitor_.reset();
+    restart_pending_ = false;
+    return true;
+  }
+
+  void requestRestart(const std::string& reason) {
+    std::lock_guard<std::mutex> lock(control_mutex_);
+    restartLocked(reason);
+  }
+
   bool recording(zed2i_recording_driver_msgs::StartRecordingSVO::Request& req,
                  zed2i_recording_driver_msgs::StartRecordingSVO::Response& res) {
+    std::lock_guard<std::mutex> lock(control_mutex_);
     if (req.start_recording) {
+      // Never start an SVO on a stale mapping: its frame timestamps would keep that offset for the whole file.
+      bool stale = false;
+      {
+        std::lock_guard<std::mutex> camera_lock(camera_mutex_);
+        stale = monitor_.stale();
+      }
+      if (restart_pending_ || stale) restartLocked("stale time mapping before a recording");
       res.success = session_->start(req.video_filename);
       if (!res.success) ROS_ERROR_STREAM("SVO start rejected: " << session_->status().error);
     } else {
       // A stop must also report an earlier write failure, even if the client has
       // not polled the status service since that failure occurred.
       res.success = session_->stop();
+      if (restart_pending_) restartLocked("restart deferred during the recording");
     }
     return true;
   }
@@ -165,29 +212,59 @@ class ZedRecordingNode {
     std_msgs::Float32 hz;
     hz.data = current.hz;
     hz_pub_.publish(hz);
+    std_msgs::Float64 offset;
+    offset.data = correction_ns_ * 1e-9;
+    offset_pub_.publish(offset);
     if (!current.error.empty()) ROS_ERROR_STREAM_THROTTLE(5.0, current.error);
+  }
+  static int64_t nowNs(std::chrono::system_clock::time_point t) {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(t.time_since_epoch()).count();
   }
   void sensors() {
     uint64_t last_imu = 0, last_mag = 0, last_baro = 0;
     sl::SensorsData data;
     while (running_ && ros::ok()) {
-      // Supported SDK path: CURRENT sensor polling independent of blocking grab().
-      // Each sensor has its own timestamp/rate; mag/baro are not gated on new IMU.
-      if (camera_.getSensorsData(data, sl::TIME_REFERENCE::CURRENT) == sl::ERROR_CODE::SUCCESS) {
-        if (data.imu.is_available && data.imu.timestamp.getNanoseconds() > last_imu &&
-            zed_recording::finite(data.imu.angular_velocity) && zed_recording::finite(data.imu.linear_acceleration)) {
-          imu_pub_.publish(zed_recording::imuMessage(data.imu, imu_frame_));
+      const int64_t realtime = nowNs(std::chrono::system_clock::now());
+      const int64_t monotonic = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch()).count();
+      bool read = false, stepped = false, stale = false, new_imu = false;
+      {
+        // Supported SDK path: CURRENT sensor polling independent of blocking grab().
+        // Each sensor has its own timestamp/rate; mag/baro are not gated on new IMU.
+        // The monitor is only touched under this lock (a restart resets it from the service thread).
+        std::lock_guard<std::mutex> camera_lock(camera_mutex_);
+        stepped = monitor_.clockStepped(realtime, monotonic);
+        read = !stepped && camera_.getSensorsData(data, sl::TIME_REFERENCE::CURRENT) == sl::ERROR_CODE::SUCCESS;
+        new_imu = read && data.imu.is_available && data.imu.timestamp.getNanoseconds() > last_imu &&
+                  zed_recording::finite(data.imu.angular_velocity) && zed_recording::finite(data.imu.linear_acceleration);
+        if (new_imu) monitor_.addSample(nowNs(std::chrono::system_clock::now()), data.imu.timestamp.getNanoseconds());
+        stale = read && monitor_.stale();
+        // While a recording keeps a stale mapping, shift published stamps by the measured offset (0 otherwise).
+        correction_ns_ = restart_pending_ ? monitor_.correctionNs() : 0;
+      }
+      if (stepped) {
+        requestRestart("host clock stepped");
+        last_imu = last_mag = last_baro = 0;  // a fresh mapping may restart below the old stamps
+        continue;
+      }
+      if (read) {
+        if (new_imu) {
+          imu_pub_.publish(zed_recording::imuMessage(data.imu, imu_frame_, correction_ns_));
           last_imu = data.imu.timestamp.getNanoseconds();
         }
         if (publish_mag_ && data.magnetometer.is_available && data.magnetometer.timestamp.getNanoseconds() > last_mag &&
             zed_recording::finite(data.magnetometer.magnetic_field_calibrated)) {
-          mag_pub_.publish(zed_recording::magneticMessage(data.magnetometer, mag_frame_));
+          mag_pub_.publish(zed_recording::magneticMessage(data.magnetometer, mag_frame_, correction_ns_));
           last_mag = data.magnetometer.timestamp.getNanoseconds();
         }
         if (publish_baro_ && data.barometer.is_available && data.barometer.timestamp.getNanoseconds() > last_baro &&
             std::isfinite(data.barometer.pressure) && data.barometer.pressure > 0) {
-          baro_pub_.publish(zed_recording::pressureMessage(data.barometer, baro_frame_));
+          baro_pub_.publish(zed_recording::pressureMessage(data.barometer, baro_frame_, correction_ns_));
           last_baro = data.barometer.timestamp.getNanoseconds();
+        }
+        if (stale && !restart_pending_) {
+          requestRestart("SDK timestamps no longer follow the host clock");
+          if (!restart_pending_) last_imu = last_mag = last_baro = 0;
         }
       } else {
         ROS_WARN_THROTTLE(5.0, "ZED sensor read failed");
@@ -198,9 +275,16 @@ class ZedRecordingNode {
 
   ros::NodeHandle nh_;
   sl::Camera camera_;
+  sl::InitParameters params_;
   ZedBackend backend_;
   std::unique_ptr<zed_recording::RecordingSession> session_;
-  ros::Publisher hz_pub_, imu_pub_, mag_pub_, baro_pub_;
+  // control_mutex_ orders restarts with recording start/stop; camera_mutex_ keeps sensor reads out of a restart.
+  // grab() runs only while recording, and a restart never happens then.
+  std::mutex control_mutex_, camera_mutex_;
+  zed_recording::TimeMappingMonitor monitor_;
+  std::atomic<bool> restart_pending_{false};
+  std::atomic<int64_t> correction_ns_{0};
+  ros::Publisher hz_pub_, imu_pub_, mag_pub_, baro_pub_, offset_pub_;
   ros::ServiceServer recording_srv_, status_srv_;
   ros::WallTimer status_timer_;
   tf2_ros::StaticTransformBroadcaster tf_pub_;

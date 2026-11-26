@@ -1,0 +1,407 @@
+EGOBLUR GEN2 AND OPEN-SOURCE DATASET ANONYMIZATION
+Research date: 9 September 2026
+Context: GrandTour/Boxi research recordings, ETH Zurich; Alphasense, HDR and ZED cameras.
+
+ASSESSMENT
+
+Priority clarified by the researcher: accuracy and robustness; speed is secondary.
+
+EgoBlur is my recommended starting point among the reviewed complete face/plate
+options for these recordings. Gen2 is already selected locally, but the available
+evidence does not establish it as more accurate than Gen1 on your cameras. Compare
+both using separately calibrated thresholds and the same held-out recordings.
+
+Prioritize missed identifiable objects, performance in difficult conditions and
+coverage throughout an object's appearance. Throughput is a secondary measure.
+For a complementary face detector, evaluate SCRFD-34G and YOLO5Face. Evaluate a
+specialist plate detector on the failures of EgoBlur's plate model. SGBlur remains
+an additional complete alternative, with accuracy to be established locally.
+
+The already active full-resolution inference and pixelation provide the baseline.
+Additional capabilities worth testing are multiple image scales or overlapping
+tiles, combining masks from complementary detectors, and propagating masks
+through brief video detection gaps. These are proposals, not measured upgrades.
+For a combined detector experiment, preserve all baseline masks and add candidate
+masks; measure recovered misses and unnecessary masked area. A second model only
+helps recall where it detects objects the first model missed.
+
+The current 0.51 face and 0.85 plate cutoffs need per-camera calibration for this
+priority. Inspect rejected detections as well as accepted ones. Select cutoffs
+from measured recall and acceptable masking cost, then validate mask coverage
+and strength on encoded outputs. The same score across models does not imply the
+same accuracy. Review contiguous clips as well as individual frames.
+
+This conclusion comes from reading official repositories, executable inference
+code, model cards and research papers. I did not run a new performance or
+accuracy benchmark on your recordings. Published measurements below belong to
+their authors' experiments; they are not measurements of GrandTour/Boxi.
+
+The decision has three separate parts: finding every relevant face/plate,
+obscuring the detected region effectively, and processing the dataset within
+the available compute budget. A detector can do well at one part while the
+complete release pipeline still has weaknesses elsewhere.
+
+1. WHAT YOUR REPOSITORY ALREADY DOES
+
+The inspected local Gen2 path is:
+box_utils/box_converter/image-anonymization-pipeline/anonimization_standalone_chat.py
+
+Its selected configuration is MODEL="gen2", CAM="alphasense", face threshold
+0.51 and plate threshold 0.85. These are application score filters, not measured
+recall values or guarantees of correctness. The script currently selects an
+Alphasense bag; HDR and ZED processing are supported through other CAM settings.
+
+Already active in this path:
+- Separate face and plate TorchScript networks, executed sequentially for each
+  selected image on CUDA.
+- Full decoded image resolution supplied to inference, with a batch of one.
+  The Gen2 input tensor is prepared once and shared by the two detector calls.
+- Score filtering, clipping of boxes and rectangular masks around detections.
+- Pixelation using approximately 10-by-10-pixel source-image blocks.
+- Preservation of ROS message headers/timestamps and copying of other topics.
+- Annotated before/after previews saved every 100 processed images. This counter
+  spans the selected topics; it is not a separate sample counter for each camera.
+
+Implemented but inactive in the selected configuration:
+- Gen1 model selection.
+- Gaussian blur instead of pixelation.
+- Additional application-level NMS, whose threshold is currently None.
+
+Internal detector filtering is still active: the inspected Gen2 exports include
+a 0.05 score threshold, 0.5 NMS threshold and a 100-detection per-image cap per
+model. Setting the outer NMS option to None does not disable this internal NMS.
+
+The inspected ROS paths have no multi-frame tracking or propagation of masks,
+no configurable expansion of detected boxes, and no multi-image inference
+batching. Their existing detection counts describe detected regions, not missed
+objects. Saved previews provide useful inspection support but not a measured
+privacy acceptance result.
+
+The tracked Docker entry point is a different file, anonymization.py. It uses
+unsuffixed model filenames and thresholds 0.40/0.85. Therefore, the local Gen2
+configuration does not establish which model a previous cluster job executed.
+The local Gen2 files are about 420 MB each; file size is not GPU-memory usage.
+
+Local evidence locations, relative to the anonymization directory:
+- anonimization_standalone_chat.py: configuration near line 29; input preparation
+  near 291; inference/filtering near 323; pixelation near 427; detector calls and
+  masking near 538; sampling near 1038; camera configuration near 1076.
+- anonymization.py: thresholds near 46; model loading near 78; inference near 84.
+- Dockerfile: anonymization.py entry script copy near 39.
+- README.md: historical runtime estimate near 88.
+
+2. EGOBLUR: WHY IT REMAINS A SERIOUS BASELINE
+
+Meta distributes both generations for faces and plates under Apache 2.0. Its
+documentation associates Gen1 with Aria Gen1 recordings and Gen2 with Aria Gen2
+recordings. Gen2 includes camera-specific thresholds. This is evidence of camera
+domain specialization; the generation number alone cannot rank performance on
+Alphasense, HDR or ZED images. The current README still refers readers to the
+Gen1 paper for model details. I found no direct public Gen2-versus-alternatives
+benchmark on a shared dataset in the reviewed sources.
+Reference: (https://github.com/facebookresearch/EgoBlur)
+
+The 2023 paper describes a Faster R-CNN detector with ResNeXt-101-32x8 FPN and
+additional grayscale training. Its Aria Pilot results are:
+
+                                  Grayscale AR       RGB AR
+EgoBlur faces                      89.9%              93.8%
+RetinaFace faces                   82.5%              90.5%
+MediaPipe faces                   39.0%              53.3%
+EgoBlur plates                    98.2%              99.2%
+
+The face result for truncated faces was substantially lower: 50.2% grayscale
+and 43.0% RGB. These are the original paper's results, not Gen2 or GrandTour
+measurements. The paper uses detection evaluation at IoU 0.5; these numbers do
+not measure whether a masked output remains identifiable.
+Reference: (https://arxiv.org/html/2308.13093v2)
+
+My assessment: the relevant egocentric evaluation and grayscale treatment are
+good reasons to keep EgoBlur in the comparison. Camera-edge faces, motion,
+occlusion and camera geometry need explicit representation in your own test.
+
+3. IMPORTANT DIFFERENCES FROM META'S CURRENT GEN2 IMPLEMENTATION
+
+The upstream Gen2 constants set both resize limits to 1200. The demo passes
+these values to the predictor. Its aspect-preserving resize makes the longer
+dimension 1200 pixels, potentially downscaling or upscaling the original.
+The predictor maps output boxes back to the original image coordinates.
+
+The upstream predictor supports batched scripted inference and implements GPU
+resizing. The VRS tool exposes batching, including a documented batch-size-5
+example. These capabilities already exist upstream; they are not active in the
+inspected ROS wrapper. The VRS file tool is not itself a ROS-bag replacement.
+
+Your full-resolution implementation is a different operating point, not proof
+of an error. Changing image size changes both computation and the apparent size
+of faces/plates. Test the official preprocessing and batching against your
+current path before attributing the whole runtime cost to the model family.
+References:
+(https://github.com/facebookresearch/EgoBlur/blob/main/gen2/script/constants.py)
+(https://github.com/facebookresearch/EgoBlur/blob/main/gen2/script/demo_ego_blur_gen2.py)
+(https://github.com/facebookresearch/EgoBlur/blob/main/gen2/script/predictor.py)
+(https://github.com/facebookresearch/EgoBlur/blob/main/gen2/script/vrs_blur_gen2.py)
+
+There is also a concrete threshold difference:
+
+                              Face threshold       Plate threshold
+Your selected Gen2 path       0.51000              0.85000
+Upstream Aria RGB default     0.67416              0.74475
+Upstream Aria front SLAM      0.69862              0.95245
+Upstream Aria side SLAM       0.68160              0.95242
+
+Thus your plate filter is stricter than the upstream RGB default, while your
+face filter is more permissive. With identical predictions, a plate scored 0.80
+passes the upstream RGB cutoff and fails your cutoff. Different preprocessing
+can also change predictions. These Aria settings are comparison points, not
+validated settings for your cameras. Select thresholds from local results.
+Reference: (https://github.com/facebookresearch/EgoBlur/blob/main/gen2/script/constants.py)
+
+4. PANORAMAX SGBLUR: AN ADDITIONAL COMPLETE ALTERNATIVE
+
+Panoramax's current documentation lists SGBlur as its production-ready service;
+the earlier Panoramax blurring API is deprecated. SGBlur combines a custom YOLO11
+detector for faces/plates/signs with JPEG-region processing. Its JPEG masking
+approach preserves other image regions without recompressing the whole image.
+That property is relevant to preserving visual data for research.
+References:
+(https://panoramax.gitlab.io/gitlab-profile/backend/install/deep_dive/blur_api/)
+(https://gitlab.com/panoramax/server/sgblur/-/blob/master/README.md)
+
+Actual current detection code is more involved than one YOLO forward pass:
+- Available runtime variants are YOLO11n/s/m. Automatic selection uses nano on
+  CPU, small with less than 6 GiB available GPU memory, and medium otherwise.
+- The detector requests half precision and uses a 0.30 confidence cutoff.
+- It runs at image sizes 1024 and 2048; images at least 5760 pixels wide trigger
+  additional higher-resolution processing, with splitting for wide panoramas.
+- It combines detections across passes and aligns regions with JPEG blocks.
+Reference: (https://gitlab.com/panoramax/server/sgblur/-/blob/master/src/detect/detect.py)
+
+The published Panoramax model card describes a DIFFERENT checkpoint, YOLO11l,
+trained at image size 2048. Its validation had 329 images, 292 face instances
+and 410 plate instances. Reported face recall was 0.619 and plate recall 0.849;
+mAP50 was respectively 0.657 and 0.889. It reports RTX 4090 timing of 18.4 ms
+inference, plus 1.2 ms preprocessing and 1.6 ms postprocessing per image.
+
+Those measurements describe that validation run. They neither measure the
+current n/s/m multi-pass service nor share EgoBlur's evaluation dataset.
+Reference: (https://huggingface.co/Panoramax/detect_face_plate_sign/blob/main/README.md)
+
+My assessment: SGBlur is a practical candidate because it combines both object
+classes, addresses street imagery and provides an operational processing
+pipeline. Its published face results do not justify replacing EgoBlur without
+local testing. Benchmark the exact chosen weights and all inference passes.
+
+Licensing needs component-level attribution: SGBlur advertises MIT, the linked
+model card declares Etalab 2.0, and its inference code imports Ultralytics.
+Ultralytics publishes AGPL-3.0/enterprise terms for its implementation and models.
+Resolve the terms for the chosen code and checkpoint rather than treating the
+wrapper's MIT label as a license for every dependency. This is a concrete
+licensing difference from EgoBlur, not a finding that SGBlur is unusable.
+References:
+(https://gitlab.com/panoramax/server/sgblur/-/blob/master/README.md)
+(https://huggingface.co/Panoramax/detect_face_plate_sign/blob/main/README.md)
+(https://www.ultralytics.com/license)
+
+5. SCRFD PLUS A DEDICATED PLATE DETECTOR
+
+SCRFD is an efficient face detector with ONNX inference support. Published
+SCRFD-10G results report 3.86 million parameters, 4.9 ms network inference on
+an RTX 2080 Ti at 640-by-480 input, and WIDER FACE Hard AP of 83.05% under its
+VGA evaluation protocol. SCRFD-2.5G reports 4.2 ms and Hard AP 77.87%.
+This demonstrates an available lightweight detector family, not equivalent
+privacy protection or a measured speedup over your pipeline.
+References:
+(https://github.com/deepinsight/insightface/tree/master/detection/scrfd)
+(https://arxiv.org/pdf/2105.04714)
+
+SCRFD detects faces only. A concrete plate-side candidate is Open Image Models'
+YOLOv9-s-608 detector, also available through FastALPR. Its published table gives
+plate recall 0.917 and mAP50 0.966. The tiny 384 variant gives recall 0.863.
+These are project-reported results; the README does not establish performance
+on your cameras or a common test set with EgoBlur. FastALPR separately provides
+OCR, which can help test residual plate readability after masking.
+References:
+(https://github.com/ankandrew/open-image-models)
+(https://github.com/ankandrew/fast-alpr)
+
+For the clarified accuracy priority, SCRFD-34G is the more relevant starting
+variant: its published VGA WIDER FACE Hard AP is 85.29%, versus 83.05% for 10G.
+These are within-benchmark AP results, not a comparison with EgoBlur or a measure
+of output anonymity. The detector requires an adapter into your existing ROS
+image path and local tests for small, rotated and partial objects. Lower input
+sizes can erase evidence visible in the full-resolution output. The combined
+face/plate pair has no measured GrandTour recall in this review.
+Reference: (https://github.com/deepinsight/insightface/tree/master/detection/scrfd)
+
+InsightFace's code is MIT, but its supplied training data and pretrained models
+are restricted to non-commercial research. Your research context is relevant;
+the precise project and downstream distribution still determine applicability.
+FastALPR's wrapper is MIT; the reviewed material did not establish an equally
+clear independent grant for every possible plate checkpoint.
+Reference: (https://github.com/deepinsight/insightface#license)
+
+6. OTHER SOLUTIONS AND BENCHMARKS WORTH DISTINGUISHING
+
+YOLO5Face:
+This face detector has independent evidence on road imagery. PP4AV evaluates
+faces and plates in European street scenes, including fisheye views. Table 6,
+for objects larger than its 8-pixel criterion, gives YOLO5Face face AR50 of
+93.96% on normal cameras and 82.96% on fisheye cameras, compared with RetinaFace
+88.28% and 62.96%. EgoBlur Gen2 is not in this experiment. This supports adding
+YOLO5Face as a face-side challenger when your distortion-heavy scenes are hard.
+The repository is GPL-3.0. A separate plate detector is required.
+References:
+(https://openaccess.thecvf.com/content/WACV2023/papers/Trinh_PP4AV_A_Benchmarking_Dataset_for_Privacy-Preserving_Autonomous_Driving_WACV_2023_paper.pdf)
+(https://github.com/khaclinh/pp4av)
+(https://github.com/deepcam-cn/yolov5-face)
+
+Deface / CenterFace:
+A straightforward face anonymization CLI using CenterFace, with ONNX Runtime
+acceleration. It provides mask expansion (default 1.3), blur, solid replacement
+and mosaic, and processes video frames independently. Code is MIT. It supplies
+no plate detector and its README provides no controlled joint face/plate speed
+comparison with EgoBlur. It is a useful simple or CPU-oriented baseline, with
+its suitability for your difficult faces still to be measured.
+Reference: (https://github.com/ORB-HD/deface)
+
+Understand.ai anonymizer:
+This older complete face/plate solution targets autonomous-vehicle sensors.
+Its own README explicitly limits suitability for low-quality, grayscale and
+fisheye/extreme camera images. Installation targets Python 3.6 and TensorFlow.
+Its documented camera limitations make it a lower-priority fit for this project.
+Reference: (https://github.com/understand-ai/anonymizer)
+
+DeepPrivacy2:
+This is a different kind of tool: it detects humans and synthesizes replacement
+faces or full bodies with a GAN. It could address appearance beyond the face,
+but adds generated image content and has no equivalent plate pipeline. Its
+repository is Apache 2.0 with component exceptions; checkpoint terms follow
+the training datasets. Assess synthetic appearance and temporal behavior against
+your actual research tasks before selecting it for a dataset release.
+Reference: (https://github.com/hukkelas/deep_privacy2)
+
+These distinctions matter more than repository popularity. A face-only package,
+an OCR system and a full-body generator solve different parts of the problem.
+A generic object detector also requires appropriate face/plate weights before
+it becomes a direct candidate for your current task.
+
+7. WHAT CAN ACTUALLY BE SAID ABOUT SPEED
+
+Your repository README estimates 30-40 seconds of RTX 4090 computation per
+second of mission time, already accounting for the relevant cameras. That is
+approximately 30-40 GPU-hours per mission hour. It is historical pipeline
+evidence; it is not a benchmark of the selected Gen2 standalone path.
+
+The archived RTX 4090 profile attributes 81.54% of total time to get_detections;
+the pixelation function accounts for approximately 0.52%. It indicates where
+that run spent time. It does not supply a Gen2 FPS measurement or establish a
+speed ratio between GPUs.
+
+The numerical evidence therefore has different units and scopes:
+- Existing pipeline: 30-40 compute seconds per mission second, multiple cameras.
+- Panoramax YOLO11l model-card run: 18.4 ms inference per validation image.
+- SCRFD-10G: 4.9 ms face-network inference, RTX 2080 Ti, 640-by-480 input.
+
+Converting the latter numbers to headline FPS would still omit parts of the
+real pipeline and would not make them comparable. Required reporting for a
+decision is detector latency AND total decoded/masked/encoded images per second
+on the same GPU, with the exact input dimensions and model settings recorded.
+
+Also report peak GPU memory and compute-hours per mission hour. If total camera
+input rate is R images/second and sustained pipeline throughput is P images/
+second on one GPU, processing cost is approximately R/P hours per mission hour,
+apart from startup and other fixed costs. Use actual bag counts and duration.
+
+8. MASKING QUALITY IS A SEPARATE DECISION
+
+Your selected method already uses pixelation. The unresolved question is whether
+its strength and coverage are sufficient at every relevant face/plate size.
+For example, a 200-pixel-wide face can retain roughly 20 mosaic cells across its
+width with the current fixed 10-pixel blocks. That is different from reducing
+each whole face region to a very small fixed number of cells.
+
+The December 2025 Privacy Blur paper studies reversal/discrimination attacks on
+obfuscation. In its experiments, practical Gaussian blur was vulnerable, while
+pixelation and pixelation plus noise offered better tradeoffs at suitable
+granularity. One utility experiment reduced each entire face box to a single
+average color; another used 4-by-4 pixelation plus noise. These are different
+settings from your current source-image pixel grid. The paper's claim of a
+software package could not be matched to a verified public package repository
+in this review, so it is evidence about masking, not a verified installable
+replacement here.
+Reference: (https://arxiv.org/html/2512.16086v1)
+
+My assessment: test residual readability/recognizability on the actual saved
+outputs, separately from detection recall. Include mask margins and stronger
+per-region pixelation or solid coverage as controlled variants. A detected
+bounding box can leave facial edges or plate characters exposed, and a missed
+frame can reveal an object that is masked in adjacent frames.
+
+The research-project anonymization assessment ultimately concerns residual
+identifiability in the released data, including contextual information. The
+companion SWISS_ETH_RESEARCH_DATA_ANONYMIZATION.txt covers that wider question.
+Selecting a model and documenting its name is only one part of that assessment.
+
+9. THE COMPARISON THAT WOULD SETTLE THE CHOICE FOR YOUR DATA
+
+Use the current ROS decoding/writing behavior as the common framework and
+evaluate these concrete configurations:
+A. Current Gen2 path, retained as the measured baseline.
+B. Gen2 with calibrated thresholds and upstream resize behavior compared against
+   current full-resolution inference; multiple scales/tiles as separate trials.
+C. Gen1 through the already implemented model switch, with its own calibration.
+D. SCRFD-34G and YOLO5Face as face-side challengers, plus specialist plate detection.
+E. Union of baseline masks and masks from a complementary detector, if the
+   individual evaluations demonstrate useful complementary detections.
+F. Current SGBlur detector/service with exact n/s/m weights recorded.
+
+Evaluate temporal mask propagation on contiguous clips containing detection gaps.
+
+Start with approximately 1,000-2,000 manually annotated frames across missions,
+individual cameras, resolutions and lighting, plus short contiguous clips.
+This is an engineering starting point, not a Swiss or ETH requirement. Expand
+coverage where the first review shows uncertainty. Include partial faces,
+profile views, blur, reflections, crowds, distant objects, close-up objects and
+the plate formats actually present in your recordings.
+
+Keep calibration missions separate from evaluation missions. Adjacent video
+frames are highly correlated, so distributing nearby frames across both sets
+would overstate generalization. Sample cameras explicitly rather than relying
+only on the existing global every-100th-image previews.
+
+Measure:
+- Face and plate missed-object rates separately, with results per camera and
+  difficult-condition group, at the chosen operating thresholds.
+- Bounding-region coverage and residual identifiability after encoding.
+- Clip-level exposure: whether an object remains identifiable in any reviewed
+  frame during its appearance, including intermittent detector failures.
+- Unnecessary masked area and impact on the downstream research task.
+- End-to-end throughput, GPU memory and manual correction effort.
+
+Compare models at comparable privacy targets or masking costs. Their confidence
+scores are not interchangeable, and maximum mAP is not automatically the best
+privacy operating point. If validation reveals intermittent misses, evaluate
+temporal propagation as an additional controlled variant; its value is not
+established merely by its absence from the current wrapper.
+
+Select the configuration with the lowest residual identifiable exposure and
+reliable performance across cameras and difficult conditions, within the project's
+research-utility constraints. Use speed as a secondary consideration. Retain
+configurations, checkpoint identifiers, validation results and the rationale
+for the decision.
+
+REPRODUCIBILITY NOTES
+
+Upstream revisions resolved during this review:
+EgoBlur: 75144e14916223313beb6593b631e32ca149d840
+SGBlur:  e39fb20e3dc75e2c042a0ee3b2bf9161744a3735
+
+Inspected local file SHA-256:
+anonimization_standalone_chat.py
+fd79d2a5eda735b520e9788104922a8b6c3a8660b24a642af5dc6c5c7de4c23a
+anonymization.py
+24fd9230f2af31d71b03c00a825522f91a6b81e89ea4d08d67a49b7c52088ff2
+
+The benchmark recommendations are proposals, not implemented improvements.
+This review added a report; it did not change anonymization code or model settings.

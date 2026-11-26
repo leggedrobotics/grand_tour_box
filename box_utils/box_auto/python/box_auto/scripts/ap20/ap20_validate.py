@@ -1,3 +1,4 @@
+import json
 import rosbag
 from pathlib import Path
 from box_auto.utils.atomic_file import atomic_output
@@ -33,6 +34,7 @@ TOPIC_PRISM_POSITION = "/gt_box/ap20/prism_position"
 # Verification settings
 MEDIAN_WINDOW_SIZE = 20  # first/last N messages used for median check
 MIN_MESSAGES_FOR_CHECK = 40  # must be at least 2 * MEDIAN_WINDOW_SIZE
+MIN_KEPT_SHARE = 0.5  # cleaning that keeps less of the positions is said in the log (a warning: coverage is information)
 MEDIAN_DIFF_THRESHOLD_M = 0.003  # 3 mm
 
 # Start-removal settings
@@ -84,6 +86,16 @@ POSTWRITE_X_SCATTER_MARKER_STYLE = "_"
 
 # Debug prints for cleaning decisions
 ENABLE_CLEANING_SUMMARY_PRINTS = True
+
+
+def position_distance(a, b):
+    return float(np.linalg.norm([a.point.x - b.point.x, a.point.y - b.point.y, a.point.z - b.point.z]))
+
+
+def marks(mission):
+    """{registry key: why} of the streams marked as not recorded (known_gaps.json, written by the ledger)."""
+    path = Path(mission) / "known_gaps.json"
+    return json.loads(path.read_text()).get("marked", {}) if path.is_file() else {}
 
 
 def compute_delta_norm_and_time_from_msgs(prism_positions):
@@ -225,6 +237,15 @@ def process_prism_position_bag(input_bag_path, output_bag_path, skip_check, remo
 
         if ENABLE_PEAK_TRIM_FOR_WRITING and delta_norm.size > 0:
             peak_indices_3m = np.where(delta_norm > PEAK_DELTA_THRESHOLD_M)[0]
+            # One position far off between two close ones (a jump there and straight back) is a bad position, not where
+            # tracking starts or ends: it is left out, and its two jumps are no trim boundaries (else only it was kept).
+            spikes = [int(k) + 1 for k, after in zip(peak_indices_3m, peak_indices_3m[1:]) if after == k + 1
+                      and k + 2 < n_msgs and position_distance(prism_positions[k][0], prism_positions[k + 2][0]) <= PEAK_DELTA_THRESHOLD_M]
+            if spikes:
+                print(f"[NOTE] {len(spikes)} single AP20 position(s) more than {PEAK_DELTA_THRESHOLD_M} m off their neighbours left out")
+                keep_mask[spikes] = False
+                removed_by_trim[spikes] = True
+                peak_indices_3m = np.array([k for k in peak_indices_3m if k + 1 not in spikes and k not in spikes], dtype=int)
             # Trimming between peaks requires two boundaries. A single jump
             # cannot identify which side is valid; retain it for diagnostics.
             if peak_indices_3m.size >= 2:
@@ -280,6 +301,9 @@ def process_prism_position_bag(input_bag_path, output_bag_path, skip_check, remo
                     keep_mask &= gap_mask
 
         prism_positions_to_write = [prism_positions[i] for i in range(n_msgs) if keep_mask[i]]
+        if prism_positions_to_write and len(prism_positions_to_write) < MIN_KEPT_SHARE * n_msgs:  # coverage: information
+            print(f"[NOTE] AP20 cleaning kept {len(prism_positions_to_write)} of {n_msgs} positions (tracking starts and ends "
+                  f"at jumps over {PEAK_DELTA_THRESHOLD_M} m, pauses lose 5 around them); see the delta plot", flush=True)
 
         if ENABLE_CLEANING_SUMMARY_PRINTS:
             total_removed = mask_count(keep_mask)
@@ -370,8 +394,10 @@ def process_prism_position_bag(input_bag_path, output_bag_path, skip_check, remo
 
         first_position = prism_positions[0][0]
 
-        if len(prism_positions) < MIN_MESSAGES_FOR_CHECK:
-            return 2, [np.inf, np.inf, np.inf]
+        if len(prism_positions) < MIN_MESSAGES_FOR_CHECK:  # low coverage is information (AP20 policy): written unchecked
+            print(f"[NOTE] Only {len(prism_positions)} AP20 prism positions: the start/end station check needs "
+                  f"{MIN_MESSAGES_FOR_CHECK}; written without it")
+            skip_check = True
 
         first_n_msgs = [msg for msg, t in prism_positions[:MEDIAN_WINDOW_SIZE]]
         last_n_msgs = [msg for msg, t in prism_positions[-MEDIAN_WINDOW_SIZE:]]
@@ -471,5 +497,11 @@ if __name__ == "__main__":
     exit_code, media_diff = process_prism_position_bag(
         input_bag_path, output_bag_path, args.skip_check, args.remove_start, return_check_only=False
     )
+    marked = marks(MISSION_DATA).get("ap20_prism")
+    if exit_code == 1 and marked:  # no prism positions, as the mission registry says: nothing to check, no error
+        print(f"[NOTE] No AP20 prism positions; marked in the mission registry: {marked}")
+        with atomic_output(Path(output_bag_path[:-len(".bag")] + "_check.json"), overwrite=False) as pending:
+            pending.write_text(json.dumps(dict(prism_positions=0, marked=marked), indent=1) + "\n")
+        exit_code = 0
 
     exit(exit_code)

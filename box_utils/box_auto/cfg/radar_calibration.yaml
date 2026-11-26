@@ -1,0 +1,42 @@
+# Explicit post-processing profile for the existing Chiyun radar installation.
+# These are the same extrinsics as boxi_standalone.launch's radar_xyz_ypr:
+# xyz = [0.373713134454, -0.036149203012, -0.138218559314], yaw/pitch/roll = [0, -20 deg, 0].
+# Selecting radar: true (or --radar) accepts this existing calibration; it is not a new estimate.
+calibration_id: chiyun_existing_radar
+source: box_model/box_model/launch/boxi_standalone.launch:radar_xyz_ypr
+reference_frame: box_base
+parent_frame: cpt7_imu
+child_frame: radar
+translation_xyz_m: [0.373713134454, -0.036149203012, -0.138218559314]
+rotation_rpy_rad: [0.0, -0.3490658503988659, 0.0]
+
+# The calibrated radar frame denotes the driver's point-cloud coordinate system.
+# Keep recorded cloud headers in ti_mmwave_0 and connect its coincident aliases.
+# An existing non-identity or differently parented alias is an error, not something
+# to overwrite. The recorded identity /tf edge is made static for full time coverage.
+identity_aliases:
+  - {parent: radar, child: ti_mmwave_pcl}
+  - {parent: ti_mmwave_pcl, child: ti_mmwave_0}
+
+# Radar time (scripts/calibration/radar_time.py writes *_nuc_radar_timefixed.bag): added to every radar header stamp.
+# Measured 2026-11-09 on the RAW bags of dubendorf_1-5 and glastt_2-3 from the Doppler speed against the IE TC motion
+# (speed only, so no rotation can bias it): the radar measures 114.5-123.1 ms (mean 118) before its stamp, the same for
+# frames with ~25 and ~45 points, so not the USB-serial (UART over USB) transfer; the leg odometry gives the same. That
+# fits a 10 Hz frame published when the next frame starts (100 ms) plus ~18 ms of chirp and processing.
+# The radar config used (1843_Standard_Good.cfg, SDK 3.6: frameCfg 0 2 64 0 100, profileCfg idle 99 us + ramp 31.08 us,
+# 3 TX) gives 64 x 3 x 130.08 us = 25.0 ms of chirps per 100 ms frame: measured at its middle (12.5 ms), published when
+# the next frame's output starts (100 + 25 ms + processing) -> 112.5 ms + ~5 ms. The recordings match that config:
+# range <= 4.98 m, Doppler steps 0.0762 m/s, |Doppler| <= 2.44 m/s.
+# The Doppler fit also gives a 9 deg pitch, but it is not applied: a geometric fit of the radar points to the Hesai map
+# disagrees (+4.5 deg on all points, -3..-6 deg on structures) and the elevations are compressed (slope 0.7-0.9). The
+# RS-1843AOPU is azimuth optimised (38 deg elevation separation): its elevations do not behave like a rotation. The
+# config has no antenna phase calibration (compRangeBiasAndRxChanPhase identity, measureRangeBiasAndRxChanPhase off),
+# so its angles carry per-unit phase offsets; reported elevations stop at 54.3 deg in every mission.
+time_offset_s: -0.118
+
+# This radar extrinsic has no dated validity interval in its original launch file.
+# Do not inherit the separate camera-calibration archive's 2025 expiration date.
+# Dated future profiles use ISO-8601 UTC values; outside-range use requires an
+# explicit --accept-radar-calibration-outside-validity and is recorded in the bag.
+valid_from: null
+valid_until: null

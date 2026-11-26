@@ -36,7 +36,6 @@ from sensor_msgs.msg import NavSatFix
 from sensor_msgs.msg import PointCloud2
 from sensor_msgs.msg import RegionOfInterest
 from sensor_msgs.msg import Temperature
-from anymal_msgs.msg import BatteryState  # type: ignore
 from std_msgs.msg import Header
 from std_msgs.msg import Float32MultiArray
 from tf2_msgs.msg import TFMessage
@@ -140,19 +139,25 @@ def _parse_actuator_readings(msg: SeActuatorReadings, topic_desc: ActuatorReadin
     return ret
 
 
-def _parse_battery_state(msg: BatteryState, _: Any) -> Dict[str, BasicType]:
+def _parse_battery_state(msg: Any, topic_desc: BatteryStateTopic) -> Dict[str, BasicType]:
+    """\
+    the bags store pdb_msgs/BatteryState, where most readings are
+    SensorValue messages that hold the reading in `value`
+    """
+    assert len(msg.cell_voltages.values) == topic_desc.number_of_cells
     return {
         "is_connected": msg.is_connected,
-        "cell_temperature": msg.cell_temperature,
-        "fet_temperature": msg.fet_temperature,
-        "bms_temperature": msg.bms_temperature,
-        "voltage": msg.voltage,
-        "current": msg.current,
-        "state_of_charge": msg.state_of_charge,
-        "humidity": msg.humidity,
-        "pressure": msg.pressure,
+        "cell_temperature": msg.cell_temperature.value,
+        "fet_temperature": msg.fet_temperature.value,
+        "bms_temperature": msg.bms_temperature.value,
+        "voltage": msg.voltage.value,
+        "cell_voltage_imbalance": msg.cell_voltage_imbalance,
+        "cell_voltages": np.array(msg.cell_voltages.values, dtype=np.float32),
+        "current": msg.current.value,
+        "state_of_charge": msg.state_of_charge.value,
+        "humidity": msg.humidity.value,
+        "pressure": msg.pressure.value,
         "status": msg.status,
-        "health_status": msg.health_status,
         "battery_status": msg.battery_status,
         "safety_status": msg.safety_status,
     }

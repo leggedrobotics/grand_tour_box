@@ -241,6 +241,15 @@ TEST(SensorMessages, MagneticFieldAndPressureUseSiUnitsAndIndependentTimestamps)
   EXPECT_EQ(mag.header.stamp.toNSec(), 1700000000100000000ULL);
   EXPECT_EQ(baro.header.stamp.toNSec(), 1700000000200000000ULL);
 }
+
+TEST(SensorMessages, PressureAlreadyInPascalIsNotScaledAndStampsTakeTheMappingCorrection) {
+  sl::SensorsData data;
+  data.barometer.timestamp = 1700000000200000000ULL;
+  data.barometer.pressure = 95416.8f;  // SDK 4.1 reports Pa; the old fixed x100 recorded 9.5e6
+  const auto baro = zed_recording::pressureMessage(data.barometer, "zed2i_camera_center", 1430000000LL);
+  EXPECT_NEAR(baro.fluid_pressure, 95416.8, 0.01);
+  EXPECT_EQ(baro.header.stamp.toNSec(), 1700000001630000000ULL);
+}
 }  // namespace
 
 int main(int argc, char** argv) {

@@ -10,16 +10,21 @@ import rosbag
 import kleinkram
 import yaml
 
-WS = os.environ.get("WS", f"/home/{os.getlogin()}/catkin_ws")
+from box_auto.utils.raw_guard import require_not_raw
+
+# Batch jobs and containers may have no login terminal. Honor an explicit WS, else the processing containers' GT_WS
+# (the host workspace mounted at its host path), without evaluating a login-dependent default; otherwise the user's home.
+WS = os.environ.get("WS") or os.environ.get("GT_WS") or str(Path.home() / "catkin_ws")
 PRE = f"source /opt/ros/noetic/setup.bash; source {WS}/devel/setup.bash; "
-MISSION_DATA = os.environ.get("MISSION_DATA", "/tmp_disk")
+# Every processing script finds its mission here: never inside RAW data (utils/raw_guard.py).
+MISSION_DATA = require_not_raw(os.environ.get("MISSION_DATA", "/tmp_disk"))
 BOX_AUTO_SCRIPTS_DIR = str(Path(__file__).parent.parent / "scripts")
 BOX_AUTO_DIR = str(Path(__file__).parent.parent.parent.parent)
 
 if os.environ.get("KLEINKRAM_ACTIVE", False) == "ACTIVE":
     ARTIFACT_FOLDER = os.environ.get("ARTIFACT_FOLDER", "/out")
 else:
-    ARTIFACT_FOLDER = os.environ.get("ARTIFACT_FOLDER", MISSION_DATA)
+    ARTIFACT_FOLDER = require_not_raw(os.environ.get("ARTIFACT_FOLDER", MISSION_DATA))
 
 
 def get_uuid_mapping():

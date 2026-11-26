@@ -103,10 +103,9 @@ class FullReviewContracts(TemporaryCase):
             with patch.object(module, "build_folium_map", side_effect=ValueError("map failed")):
                 self.assertIsNone(module.process_one_mission("failed", bag_path, target, False, []))
             self.assertFalse(list(target.glob("failed*")))
-            with patch.object(module, "process_one_mission", return_value=None), patch.object(
-                module, "get_bag", return_value=str(bag_path)
-            ), patch.object(module, "find_and_extract_non_matching", return_value="fixture"):
+            with patch.object(module, "process_one_mission", return_value=None) as process:
                 self.assertEqual(module.main(["--mission-data", str(self.directory), "--output-dir", str(target)]), 1)
+            self.assertEqual(process.call_args.kwargs["mission_id"], "mission")  # the bag's prefix, top level only
         self.assertFalse(module.ENABLE_REVERSE_GEOCODING)
         self.assertFalse(module.SHEET_UPDATE)
         self.assertFalse(module.OPEN_HTML_INTERACTIVE)

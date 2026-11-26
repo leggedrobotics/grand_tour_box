@@ -68,6 +68,12 @@ directory and `--data-dir` changes the input/output root. Use a fresh work
 directory; previous inputs and outputs are preserved. Importing the script or
 asking for `--help` creates no data directories.
 
+ZED bags from `box_auto`'s dataset replay include a pixel-convention marker.
+For these native mounted images, all three anonymizer entry points run inference
+on an upright view and rotate redacted results back. Headers, CameraInfo and the
+marker retain the native convention until final release export. Historical bags
+without this marker retain the caller's existing inference orientation.
+
 A full cloud run uploads only after all configured bags finish. Upload and
 verification use the exact mission ID; success requires a matching remote hash.
 Pending upload/hash computation is polled for up to approximately five minutes;

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import re
 import warnings
@@ -62,6 +63,8 @@ VISUALIZE_GUI_FALLBACK_TO_SAVE = True
 
 # Compressed image write params
 JPEG_QUALITY = 95
+GPU_WORKERS = 2  # detector processes; one already keeps an RTX 3090 at ~93% (more gave no throughput)
+CPU_WORKERS = 12
 PNG_COMPRESSION = 3
 # ----------------------------------------------------------------------------------
 
@@ -81,7 +84,7 @@ class Detection(NamedTuple):
 class Detectors(NamedTuple):
     device: torch.device
     model_variant: ModelVariant
-    face_detector: torch.jit.ScriptModule
+    face_detector: Optional[torch.jit.ScriptModule]  # None when another model finds the faces
     lp_detector: torch.jit.ScriptModule
     scripted_instances_patch: Optional[AbstractContextManager]
     face_threshold: float = FACE_MODEL_SCORE_THRESHOLD
@@ -162,7 +165,8 @@ def load_detector(
     return model
 
 
-def load_detectors(model_variant: str) -> Detectors:
+def load_detectors(model_variant: str, face: bool = True) -> Detectors:
+    """Both EgoBlur detectors; face=False leaves the face model out (another model finds the faces)."""
     variant = _validate_model_variant(model_variant)
     device = get_device()
     scripted_instances_patch: Optional[AbstractContextManager] = None
@@ -173,7 +177,7 @@ def load_detectors(model_variant: str) -> Detectors:
         scripted_instances_patch = _register_detectron2_scripted_instances_patch()
 
     try:
-        face_detector = load_detector(face_model_path, device, variant)
+        face_detector = load_detector(face_model_path, device, variant) if face else None
         lp_detector = load_detector(lp_model_path, device, variant)
     except Exception:
         if scripted_instances_patch is not None:
@@ -581,7 +585,7 @@ def blur_and_annotate_image(
 
 
 # Shared bag writing preserves image encoding and publishes completed outputs atomically.
-from bag_anonymization import process_bag
+from bag_anonymization import process_bag, inference_flip_for_bag
 
 
 def _to_uint8_for_visualization(img: np.ndarray) -> np.ndarray:
@@ -860,6 +864,7 @@ def anonymize_image_topics_in_bagfile(
     flip_images_for_inference: bool = False,
     head: Optional[int] = None,
 ) -> None:
+    flip_images_for_inference = inference_flip_for_bag(input_path, image_topics, flip_images_for_inference)
     def should_visualize(index):
         return (
             visualization_state.mode != VisualizationMode.NONE
@@ -934,7 +939,38 @@ def main(argv=None) -> int:
     parser.add_argument("--preview-dir", type=Path, help="Write previews here; default is no preview output")
 
     parser.add_argument("--model", choices=("gen1", "gen2"), default=MODEL)
+    parser.add_argument("--gpu-workers", type=int, default=GPU_WORKERS,
+                        help="Detector processes sharing the GPU (parallel_anonymization.py); 0 runs the old single-process path")
+    parser.add_argument("--cpu-workers", type=int, default=CPU_WORKERS, help="Processes writing the redacted images")
+    parser.add_argument("--fp32", action="store_true", help="Full-precision inference (default: fp16 autocast)")
+    fast = parser.add_argument_group("faster settings (parallel path only; defaults keep the original behaviour)")
+    fast.add_argument("--scale", type=float, default=1.0, help="Detector input size as a fraction of the image")
+    fast.add_argument("--face-every", type=int, default=1, help="Detect faces on every Nth image; boxes carried between")
+    fast.add_argument("--plate-every", type=int, default=1, help="Detect plates on every Nth image; boxes carried between")
+    fast.add_argument("--hold", type=int, default=1, help="Also blur the boxes of this many images before and after")
+    fast.add_argument("--min-face-px", type=float, default=0, help="Drop faces whose short side is smaller (not recognisable)")
+    fast.add_argument("--min-plate-px", type=float, default=0, help="Drop plates narrower than this (not readable)")
+    fast.add_argument("--max-plate-px", type=float, help="Drop plate boxes wider than this (not a plate)")
+    fast.add_argument("--boxes-out", type=Path, help="Only detect: write the boxes of every image to this JSON, no bag")
+    fast.add_argument("--boxes-in", type=Path, help="Do not detect: blur the boxes of this JSON (e.g. lidar-filtered)")
+    fast.add_argument("--face-model", choices=("egoblur", "retinaface"), default="egoblur",
+                      help="Face detector (retinaface.py: faster, finds blurred faces; --face-threshold then applies to it)")
+    fast.add_argument("--no-tensorrt", action="store_true", help="PyTorch only, also where TensorRT engines are built")
+    fast.add_argument("--face-grow", type=float, default=0.0, help="Grow RetinaFace boxes by this share of their size each side")
+    fast.add_argument("--big-face-px", type=float, help="Face boxes wider than this need --big-face-score (no face that big)")
+    fast.add_argument("--big-face-score", type=float, default=0.95)
+    fast.add_argument("--detect-only", type=Path, help="Detect only these images: JSON {topic: [image index, ...]}")
+    fast.add_argument("--track", type=int, default=0, help="Follow every detected box through this many images each way")
+    fast.add_argument("--boxes-final", type=Path, help="Also write every image's boxes with the image motion under them")
     args = parser.parse_args(argv)
+    if not 0 < args.scale <= 1 or args.face_every < 1 or args.plate_every < 1 or args.hold < 0 or args.track < 0:
+        parser.error("--scale must lie in (0, 1], --face-every/--plate-every >= 1, --hold >= 0, --track >= 0")
+    if args.boxes_out and args.boxes_in:
+        parser.error("--boxes-out and --boxes-in exclude each other")
+    if args.detect_only and args.boxes_in:
+        parser.error("--detect-only and --boxes-in exclude each other")
+    if (args.track or args.boxes_final) and args.boxes_out:
+        parser.error("--track/--boxes-final belong to the blurring run, not to --boxes-out")
     if not 0 <= args.face_threshold <= 1 or not 0 <= args.plate_threshold <= 1:
         parser.error("Detector thresholds must lie in [0,1]")
     if args.head is not None and args.head <= 0:
@@ -954,6 +990,29 @@ def main(argv=None) -> int:
     image_topics, flip = CAMERA_TOPICS[args.camera]
     if args.topics:
         image_topics = args.topics
+    if args.gpu_workers > 0:
+        from parallel_anonymization import anonymize_bag  # spawned detector workers import this module again
+
+        review = anonymize_bag(
+            input_path, output_path, image_topics=image_topics, models=MODELS_PATH, variant=model_variant.value,
+            face_threshold=args.face_threshold, plate_threshold=args.plate_threshold, flip=inference_flip_for_bag(
+                input_path, image_topics, flip), gpu_workers=args.gpu_workers, cpu_workers=args.cpu_workers,
+            fp16=not args.fp32, preview_dir=VISUALIZE_OUTPUT_DIR if args.preview_dir else None, head=args.head,
+            scale=args.scale, face_every=args.face_every, plate_every=args.plate_every, hold=args.hold,
+            min_face_px=args.min_face_px, min_plate_px=args.min_plate_px, max_plate_px=args.max_plate_px,
+            boxes_out=args.boxes_out, boxes_in=args.boxes_in, face_model=args.face_model,
+            only={topic: set(indices) for topic, indices in json.loads(args.detect_only.read_text()).items()}
+            if args.detect_only else None, track=args.track, boxes_final=args.boxes_final,
+            big_face=(args.big_face_px, args.big_face_score) if args.big_face_px else None, face_grow=args.face_grow,
+            tensorrt=not args.no_tensorrt)
+        if args.boxes_out:
+            print(json.dumps(review, indent=1)[:4000])
+            print(f"Done. Boxes written to: {args.boxes_out}")
+            return 0
+        print(json.dumps({key: review[key] for key in ("seconds", "images", "with_detections", "blurred_from_neighbour_only",
+                                                        "written", "zed_left_right_mismatch")}, indent=1)[:4000])
+        print(f"Done. Output written to: {output_path}")
+        return 0
     detectors = load_detectors(model_variant.value)
     detectors = detectors._replace(face_threshold=args.face_threshold, lp_threshold=args.plate_threshold)
     visualization_state = None

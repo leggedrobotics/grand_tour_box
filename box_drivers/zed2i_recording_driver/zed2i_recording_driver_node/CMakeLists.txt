@@ -51,6 +51,7 @@ if(CATKIN_ENABLE_TESTING)
   if(TARGET recording_contracts)
     target_link_libraries(recording_contracts ${catkin_LIBRARIES} ${ZED_LIBRARIES} Threads::Threads)
   endif()
+  catkin_add_gtest(time_mapping tests/time_mapping.cpp)
 endif()
 
 install(TARGETS ${PROJECT_NAME} RUNTIME DESTINATION ${CATKIN_PACKAGE_BIN_DESTINATION})

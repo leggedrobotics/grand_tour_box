@@ -89,6 +89,7 @@ services:
 
   # Input:
   #   - _alphasense.bag
+  #   - _hdr_encoding.bag (white balance reference: HDR processing must finish first)
   # Output:
   #   - _alphasense_color.bag
   color_correction:
@@ -98,6 +99,9 @@ services:
       [
         "python3 /home/catkin_ws/src/grand_tour_box/box_utils/box_auto/python/box_auto/scripts/camera/color_correction.py",
       ]
+    depends_on:
+      hdr_timestamp_adjuster:
+        condition: service_completed_successfully
 
   # Input:
   #   - hdr_encoding.bag

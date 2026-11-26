@@ -48,7 +48,7 @@ class CPT7ExportContracts(TemporaryCase):
             directory.mkdir()
             source = directory / "data_RAWIMUSX.ASCII"
             source.write_text("%RAWIMUSXA,0,0,68,2300,10.01,1,2,3,4,5,6\n%RAWIMUSXA,0,0,68,2300,10.02,1,2,3,4,5,6\n")
-        outputs = module.convert_all_rawimu(self.directory, logging.getLogger("rawimu_contract"))
+        outputs = module.convert_all_rawimu(self.directory, logging.getLogger("rawimu_contract"), utc_offset=-18)
         self.assertEqual(len(outputs), 2)
         for output in outputs:
             with rosbag.Bag(str(output)) as bag:
@@ -74,7 +74,7 @@ class CPT7ExportContracts(TemporaryCase):
         bad = self.directory / "first/data_RAWIMUSX.ASCII"
         bad.write_text(bad.read_text().replace(",68,", ",99,"))
         with self.assertRaises(RuntimeError):
-            module.convert_all_rawimu(self.directory, logging.getLogger("rawimu_contract"))
+            module.convert_all_rawimu(self.directory, logging.getLogger("rawimu_contract"), utc_offset=-18)
         self.assertEqual(outputs[0].read_bytes(), before)
 
     def test_ie_pose_covariance_reaches_both_topics_and_failure_preserves_bag(self):
@@ -111,15 +111,19 @@ class CPT7ExportContracts(TemporaryCase):
         poses = [m for t, m, stamp in messages if t.endswith("/pose_with_covariance")]
         odometry = [m for t, m, stamp in messages if t.endswith("/odometry")]
         self.assertEqual((len(poses), len(odometry)), (10, 10))
-        angles = np.array([34.0, 17.0, -9.0])
+        angles = np.array([34.0, 17.0, -9.0])  # heading, roll, pitch as IE writes them
         transform = np.array([[0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0]])
-        base = Rotation.from_matrix(transform @ Rotation.from_euler("ZXY", angles, degrees=True).as_matrix())
+
+        def compose(heading, roll, pitch):  # IE's order: heading, then pitch, then roll (box PR #1203)
+            return Rotation.from_matrix(transform @ Rotation.from_euler("ZYX", [heading, pitch, roll], degrees=True).as_matrix())
+
+        base = compose(*angles)
         jacobian = []
         step = 1e-5
         for axis in range(3):
             perturbed = angles.copy()
             perturbed[axis] += step
-            rotation = Rotation.from_matrix(transform @ Rotation.from_euler("ZXY", perturbed, degrees=True).as_matrix())
+            rotation = compose(*perturbed)
             jacobian.append((rotation * base.inv()).as_rotvec() / np.deg2rad(step))
         jacobian = np.array(jacobian).T
         expected = jacobian @ np.diag(np.deg2rad([2.0, 3.0, 5.0]) ** 2) @ jacobian.T

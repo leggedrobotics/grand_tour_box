@@ -104,3 +104,8 @@ parentFramesToRemove:
 
 childFramesToInverse:
   - "base"
+# One parent per frame (utils/tf_corrections.py). box_base_model is recorded under both stim320_imu (live box URDF)
+# and box_base (calibration); the box mesh belongs to box_base.
+preferredParents:
+  - child: "box_base_model"
+    parent: "box_base"

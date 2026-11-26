@@ -1,0 +1,14 @@
+<launch>
+  <arg name="svo_file"/>
+  <include file="$(find zed_wrapper)/launch/zed2i_replay.launch">
+    <arg name="svo_file" value="$(arg svo_file)"/>
+  </include>
+  <!-- The ZED hangs upside down. flip_images rotates RGB, depth and confidence by an exact 180 deg (cv::flip) after
+       the SDK and before the single JPEG/PNG encode, and puts the physical left camera on the public "right"
+       topics (the depth belongs to it). zed2i.py then sets the public frames and the SDK CameraInfo rotated with the
+       pixels (utils/zed_calibration.py mount_replay). camera_flip stays OFF: the SDK itself works unrotated.
+       Raw RGB avoids labelling rectified pixels as public image_raw. -->
+  <param name="/zed2i/zed_node/general/flip_images" value="true"/>
+  <param name="/zed2i/zed_node/general/camera_flip" value="OFF"/>
+  <param name="/zed2i/zed_node/general/save_unrectified" value="true"/>
+</launch>

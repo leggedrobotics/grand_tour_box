@@ -351,8 +351,7 @@ void BoxTFProcessor::initialize() {
   if (std::filesystem::exists(rosbagFullname_)) {
     std::remove(rosbagFullname_.c_str());
   }
-  const ros::WallTime first{ros::WallTime::now() + ros::WallDuration(2.0)};
-  ros::WallTime::sleepUntil(first);
+  // No wait here: this node reads and writes bags only (no topics), so nothing has to start or connect first.
 
   if (processRosbags(tfContainingBags)) {
     ROS_INFO_STREAM("\033[92m"
@@ -454,8 +453,6 @@ bool BoxTFProcessor::processRosbags(std::vector<std::string>& tfContainingBags) 
   ROS_INFO_STREAM("\033[92m"
                   << " Post processing the Rosbag "
                   << "\033[0m");
-  const ros::WallTime first{ros::WallTime::now() + ros::WallDuration(1.0)};
-  ros::WallTime::sleepUntil(first);
 
   for (const auto& bagPath : tfContainingBags) {
     std::string rosbagFilename_;

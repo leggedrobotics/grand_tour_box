@@ -528,10 +528,6 @@ data:
       topic: "/boxi/inertial_explorer/tc/odometry"
       description: "Novatel Inertial Explorer tightly coupled pose estimation (highest precision)."
 
-    - alias: cpt7_ie_rt_odometry
-      file: "*_cpt7_ie_rt.bag"
-      topic: "/boxi/inertial_explorer/rt/odometry"
-      description: "Novatel Inertial Explorer real-time pose estimation using PPP (lower precision)."
 
     - alias: anymal_state_odometry
       file: "*_anymal_state.bag"
@@ -556,10 +552,6 @@ data:
       topic: "/tf"
       description: "Novatel Inertial Explorer tightly coupled pose solution (highest precision)."
 
-    - alias: cpt7_ie_rt_tf
-      file: "*_cpt7_ie_rt.bag"
-      topic: "/tf"
-      description: "Novatel Inertial Explorer real-time pose transforms using PPP (lower precision)."
 
 
 
@@ -580,11 +572,6 @@ data:
       description: "Dual RTK GNSS solution computed by Novatel Intertial Explorer using Tightly-Coupled solution navsatfix info."
       optional: true
 
-    - alias: navsatfix_cpt7_ie_rt
-      file: "*_cpt7_ie_rt.bag"
-      topic: "/boxi/inertial_explorer/tc/navsatfix"
-      description: "Dual RTK GNSS solution computed by Novatel Intertial Explorer using real-time PPP solution navsatfix info."
-      optional: true
 
     # TODO: not included in the bag file
     # - alias: navsatfix_origin_cpt7_ie_tc
@@ -598,11 +585,6 @@ data:
       description: "Dual RTK GNSS solution computed by Novatel Intertial Explorer using Tightly-Coupled solution."
       optional: True
    
-    - alias: gnss_raw_cpt7_ie_rt
-      file: "*_cpt7_ie_rt.bag"
-      topic: "/boxi/inertial_explorer/rt/raw"
-      description: "Dual RTK GNSS solution computed by Novatel Intertial Explorer using real-time solution."
-      optional: True
 
   anymal_state_topics:
     - alias: anymal_state_state_estimator
@@ -634,7 +616,8 @@ data:
     - alias: anymal_state_battery
       file: "*_anymal_state.bag"
       topic: "/anymal/battery_state"
-      description: "ANYmal D battery state readings."
+      number_of_cells: 12
+      description: "ANYmal D battery management system readings at 10Hz. Temperatures [degC], voltage and cell_voltages [V], current [A] (negative while discharging, magnitude saturates at 32.767 A), state_of_charge [0-1], humidity [%] and pressure [kPa] measured inside the battery."
 
   anymal_twist_topics:
     - alias: anymal_command_twist
@@ -673,6 +656,6 @@ data:
 # only generate the topic_name and frame_id no conversion needed
 #     - alias: anymal_elevation
 #       file: "*_anymal_elevation.bag"
-#       topic: "/anymal/elevation_mapping/elevation_map_raw"
+#       topic: "/anymal/near_field_mapping/elevation_map"
 
 ######################################################################################

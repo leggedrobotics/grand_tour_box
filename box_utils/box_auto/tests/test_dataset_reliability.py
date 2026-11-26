@@ -89,6 +89,7 @@ class MergeTests(TemporaryCase):
         self.assertEqual(self.output.read_bytes(), b"original")
 
     def test_cleanup_preserves_conflicts_and_same_prefix(self):
+        from box_auto.utils.stage_status import StageError
         for overwrite in (False, True):
             with self.subTest(overwrite=overwrite):
                 old = self.directory / "mission_nuc_livox.bag"
@@ -96,7 +97,8 @@ class MergeTests(TemporaryCase):
                 old.write_bytes(b"original")
                 new.write_bytes(b"different output")
                 args = (self.directory, self.directory / "ORIGINAL_FILES")
-                merge.cleanup_old_named_merged_bags(*args, "mission", "2025-01-01-00-00-00", overwrite, "No", False)
+                with self.assertRaisesRegex(StageError, "one stream twice"):  # an error, both kept: a person picks one
+                    merge.cleanup_old_named_merged_bags(*args, "mission", "2025-01-01-00-00-00", overwrite, "No", False)
                 merge.cleanup_old_named_merged_bags(
                     *args, "2025-01-01-00-00-00", "2025-01-01-00-00-00", overwrite, "No", False
                 )
@@ -230,6 +232,52 @@ class PipelineTests(TemporaryCase):
             processor.encode_only_bag(str(source), str(self.output), "hdr_front")
         self.assertEqual(self.output.read_bytes(), b"previous result")
 
+    def hdr_recording(self, images, extra_start_trigger=True, gap=None):
+        """An HDR camera bag at 10 Hz: kernel (trigger) time 5 ms before each v4l2 time, one image per v4l2 time; a v4l2
+        time before the first kernel time (dubendorf_2's front camera, seq 0); images: (index, has a v4l2 time)."""
+        from sensor_msgs.msg import TimeReference
+        source = self.directory / "input.bag"
+        with rosbag.Bag(str(source), "w") as bag:
+            def ref(topic, seq, ns):
+                message = TimeReference()
+                message.header.seq, message.time_ref = seq, rospy.Time(0, 0) + rospy.Duration(0, ns)
+                message.header.stamp = rospy.Time(1000)
+                bag.write(topic, message, rospy.Time(1000) + rospy.Duration(0, seq + 1))
+            base = 1000 * 10**9
+            if extra_start_trigger:
+                ref("/gt_box/hdr_front/v4l2_timestamp", 0, base - 100_000_000)
+            for k in range(30):
+                if k != gap:
+                    ref("/gt_box/hdr_front/kernel_timestamp", k + 1, base + k * 100_000_000 - 5_000_000)
+                ref("/gt_box/hdr_front/v4l2_timestamp", k + 1, base + k * 100_000_000)
+            for k, has in images:
+                image = CompressedImage()
+                image.header.stamp = rospy.Time(0, 0) + rospy.Duration(0, base + k * 100_000_000)
+                bag.write("/gt_box/hdr_front/image_raw/compressed", image, image.header.stamp)
+        return source
+
+    def test_hdr_trigger_times_and_images_at_the_ends_without_a_partner_are_left_out_quietly(self):
+        # dubendorf_2: one trigger time before the first kernel time (no image); here also one image after the last
+        # trigger time: both left out as information, no warning; every other image gets its trigger time
+        source = self.hdr_recording([(k, True) for k in range(31)])
+        processor = hdr.RosbagValidatorAndProcessor([], "_encoding", report=Mock())
+        self.assertTrue(processor.validate_and_process_bag(str(source), str(self.output), "hdr_front"))
+        processor.report.warning.assert_not_called()
+        said = " ".join(call.args[0] for call in processor.report.info.call_args_list)
+        self.assertIn("1 trigger time(s) at the start before the first kernel time left out", said)
+        self.assertIn("1 image(s) at the start or end without a trigger time left out", said)
+        with rosbag.Bag(str(self.output)) as bag:
+            stamps = [m.header.stamp.to_nsec() for _, m, _ in bag.read_messages(topics=["/gt_box/hdr_front/image_raw/compressed"])]
+        self.assertEqual(len(stamps), 30)
+        self.assertEqual(stamps[0], 1000 * 10**9 - 5_000_000 + hdr.OFFSET_NSEC)  # the kernel time + the exposure offset
+
+    def test_hdr_an_image_without_a_trigger_time_inside_the_stream_is_an_error(self):
+        source = self.hdr_recording([(k, True) for k in range(30)], gap=12)
+        processor = hdr.RosbagValidatorAndProcessor([], "_encoding", report=Mock())
+        with self.assertRaises(Exception):
+            processor.validate_and_process_bag(str(source), str(self.output), "hdr_front")
+        self.assertFalse(self.output.exists())
+
     def test_hdr_validation_failure_propagates(self):
         processor = hdr.RosbagValidatorAndProcessor(["*hdr_front.bag"], "_encoding")
         with patch.object(hdr, "get_bag", return_value=str(self.directory / "input.bag")), patch.object(
@@ -311,12 +359,13 @@ class AdditionalReliabilityTests(TemporaryCase):
     def test_anonymizers_reject_missing_or_unprocessed_images(self):
         root = PACKAGE.parent / "box_converter/image-anonymization-pipeline"
         with patch.object(sys, "path", [str(root)] + sys.path):
-            from bag_anonymization import process_bag
+            from bag_anonymization import inference_flip_for_bag, process_bag
         for filename in ("anonimization_standalone.py", "anonimization_standalone_chat.py"):
             with self.subTest(filename=filename):
                 function = extracted_function(
                     root / filename, "anonymize_image_topics_in_bagfile",
-                    dict(process_bag=process_bag, JPEG_QUALITY=95, PNG_COMPRESSION=3),
+                    dict(process_bag=process_bag, inference_flip_for_bag=inference_flip_for_bag, JPEG_QUALITY=95,
+                         PNG_COMPRESSION=3),
                 )
                 source = self.directory / "source.bag"
                 string_bag(source)
@@ -386,9 +435,10 @@ class AdditionalReliabilityTests(TemporaryCase):
             RAWIMUDataParser=Mock(return_value=parser),
             CPT7_TOPIC_DEFAULT="/imu",
             DEFAULT_UTC_OFFSET=-18.0,
+            resolve_time_convention=Mock(return_value=Mock(gps_to_mission_seconds=-18.0)),
         )
         main = extracted_function(SCRIPTS / "cpt7/export_raw_imu_bag.py", "main", namespace)
-        with patch.object(sys, "argv", ["imu", "--skip_verify", "--output_bag", str(self.output)]):
+        with patch.object(sys, "argv", ["imu", "--skip_verify", "--output_bag", str(self.output), "--utc-offset", "-18"]):
             with self.assertRaises(SystemExit) as exit_code:
                 main()
         self.assertEqual(exit_code.exception.code, 0)
@@ -428,12 +478,42 @@ class AdditionalReliabilityTests(TemporaryCase):
             checked("failed stage")
 
     def test_lidar_failure_does_not_upload(self):
-        with patch.object(lidar, "get_bag", return_value="/mission/npc_velodyne_processed.bag"), patch.object(
-            lidar, "run_ros_command", return_value=7
-        ), patch.object(lidar, "upload_bag") as upload:
+        source = self.directory / "mission_npc_velodyne_processed.bag"
+        previous = self.directory / "mission_npc_velodyne_ready.bag"
+        previous.write_bytes(b"previous complete output")
+        with patch.object(lidar, "get_bag", return_value=str(source)), patch.object(
+            lidar, "run_filter", return_value=7
+        ), patch.object(lidar, "private_ros_session", return_value=contextlib.nullcontext({})), patch.object(
+            lidar, "upload_bag"
+        ) as upload:
             with self.assertRaises(RuntimeError):
                 lidar.main(["--lidars=velodyne"])
             upload.assert_not_called()
+        self.assertEqual(previous.read_bytes(), b"previous complete output")
+        self.assertEqual(sorted(path.name for path in self.directory.iterdir()), [previous.name])  # no staging left
+
+    def test_lidar_output_is_staged_hidden_and_moved_into_place(self):
+        source = self.directory / "mission_nuc_hesai_post_processed.bag"
+        written = []
+
+        def run_filter(env, bag, out_bag):
+            self.assertEqual(env, {"ROS_MASTER_URI": "private"})
+            self.assertTrue(Path(out_bag).parent.name.startswith(".lidar_filter_"))
+            Path(out_bag).write_bytes(b"filtered")
+            written.append(out_bag)
+            return 0
+
+        with patch.object(lidar, "get_bag", return_value=str(source)), patch.object(
+            lidar, "run_filter", side_effect=run_filter
+        ), patch.object(
+            lidar, "private_ros_session", return_value=contextlib.nullcontext({"ROS_MASTER_URI": "private"})
+        ), patch.object(lidar, "upload_bag") as upload:
+            lidar.main(["--lidars", "hesai"])
+        output = self.directory / "mission_nuc_hesai_ready.bag"
+        upload.assert_called_once_with([str(output)])
+        self.assertEqual(len(written), 1)
+        self.assertEqual(output.read_bytes(), b"filtered")
+        self.assertEqual(sorted(path.name for path in self.directory.iterdir()), [output.name])
 
     def test_ros_command_quoting_and_failure_status(self):
         run = extracted_function(

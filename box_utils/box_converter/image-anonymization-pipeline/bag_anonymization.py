@@ -5,6 +5,7 @@ the same rules regardless of model generation or deployment environment.
 """
 
 import os
+import json
 from pathlib import Path
 import tempfile
 
@@ -14,6 +15,29 @@ from sensor_msgs.msg import CompressedImage
 from std_msgs.msg import Int32
 
 from image_codec import decode_image_message, _encode_raw_image_msg, _reencode_compressed_image
+
+
+def inference_flip_for_bag(input_path, image_topics, fallback=False):
+    """Run detection upright on native ZED frames, retaining native output pixels; mounted replays are upright already.
+
+    Historical bags may already be rotated without updated headers. Only the
+    new replay provenance selects this mode; old bags retain their caller's
+    existing choice. The detector wrappers rotate their result back afterward.
+    """
+    if not image_topics or not all(topic.startswith("/boxi/zed2i/") for topic in image_topics):
+        return fallback
+    with rosbag.Bag(str(input_path), "r") as bag:
+        entries = [json.loads(msg.data) for _, msg, _ in bag.read_messages(topics=["/boxi/postprocessing/zed_replay"])]
+    if not entries:
+        return fallback
+    if len(entries) != 1 or entries[0].get("schema_version") != 1:
+        raise ValueError("Invalid ZED replay provenance")
+    convention = entries[0].get("pixel_convention")
+    if convention == "grandtour_mounted":  # rotated upright at replay (exact flip): detect as is
+        return False
+    if convention != "sdk_native":
+        raise ValueError("Unsupported ZED pixel convention")
+    return True
 
 
 def process_bag(

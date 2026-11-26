@@ -11,11 +11,13 @@
 namespace zed_recording {
 constexpr double kDegreesToRadians = 3.14159265358979323846 / 180.0;
 
-inline ros::Time sensorTime(const sl::Timestamp& timestamp) {
+// correction_ns: host minus SDK time measured while the SDK's clock mapping is stale (see time_mapping.hpp); 0 when
+// the mapping is fresh.
+inline ros::Time sensorTime(const sl::Timestamp& timestamp, int64_t correction_ns = 0) {
   ros::Time stamp;
   // SDK timestamps already use the host clock. A fixed 37-second GPS/UTC shift
   // must not be applied to these samples.
-  stamp.fromNSec(timestamp.getNanoseconds());
+  stamp.fromNSec(timestamp.getNanoseconds() + correction_ns);
   return stamp;
 }
 
@@ -29,9 +31,10 @@ void copyCovariance(const sl::Matrix3f& input, double scale, Covariance& output)
   for (int i = 0; i < 9; ++i) output[i] = input.r[i] * scale;
 }
 
-inline sensor_msgs::Imu imuMessage(const sl::SensorsData::IMUData& data, const std::string& frame) {
+inline sensor_msgs::Imu imuMessage(const sl::SensorsData::IMUData& data, const std::string& frame,
+                                   int64_t correction_ns = 0) {
   sensor_msgs::Imu msg;
-  msg.header.stamp = sensorTime(data.timestamp);
+  msg.header.stamp = sensorTime(data.timestamp, correction_ns);
   msg.header.frame_id = frame;
   msg.orientation_covariance[0] = -1.0;  // This topic intentionally contains inertial measurements only.
   msg.angular_velocity.x = data.angular_velocity.x * kDegreesToRadians;
@@ -47,9 +50,9 @@ inline sensor_msgs::Imu imuMessage(const sl::SensorsData::IMUData& data, const s
 }
 
 inline sensor_msgs::MagneticField magneticMessage(const sl::SensorsData::MagnetometerData& data,
-                                                  const std::string& frame) {
+                                                  const std::string& frame, int64_t correction_ns = 0) {
   sensor_msgs::MagneticField msg;
-  msg.header.stamp = sensorTime(data.timestamp);
+  msg.header.stamp = sensorTime(data.timestamp, correction_ns);
   msg.header.frame_id = frame;
   msg.magnetic_field.x = data.magnetic_field_calibrated.x * 1e-6;
   msg.magnetic_field.y = data.magnetic_field_calibrated.y * 1e-6;
@@ -57,12 +60,16 @@ inline sensor_msgs::MagneticField magneticMessage(const sl::SensorsData::Magneto
   return msg;  // Covariance unknown, not an invented sensor variance.
 }
 
+// ROS FluidPressure is in Pa. Older SDKs report hPa, SDK 4.1 already reports Pa: the recordings made with a fixed
+// x100 read ~9.5e6 "Pa" for ~95 kPa. Atmospheric pressure in hPa is below 2000 and in Pa far above it.
+inline double pressurePascal(double sdk_pressure) { return sdk_pressure < 2000.0 ? sdk_pressure * 100.0 : sdk_pressure; }
+
 inline sensor_msgs::FluidPressure pressureMessage(const sl::SensorsData::BarometerData& data,
-                                                  const std::string& frame) {
+                                                  const std::string& frame, int64_t correction_ns = 0) {
   sensor_msgs::FluidPressure msg;
-  msg.header.stamp = sensorTime(data.timestamp);
+  msg.header.stamp = sensorTime(data.timestamp, correction_ns);
   msg.header.frame_id = frame;
-  msg.fluid_pressure = data.pressure * 100.0;  // SDK hPa -> ROS Pa.
+  msg.fluid_pressure = pressurePascal(data.pressure);
   return msg;
 }
 }  // namespace zed_recording

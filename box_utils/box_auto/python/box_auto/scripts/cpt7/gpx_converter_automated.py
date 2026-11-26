@@ -30,12 +30,8 @@ with warnings.catch_warnings():
 
 import gpxpy
 import folium
-import gspread
 from folium.plugins import MiniMap, MeasureControl, HeatMap, Fullscreen
-from geopy.geocoders import Nominatim
-from geopy.extra.rate_limiter import RateLimiter
 
-import kleinkram
 
 from box_auto.utils.atomic_file import atomic_output
 from box_auto.utils.gpx_data import acquisition_time, validate_coordinates, decimate_coordinates
@@ -45,7 +41,6 @@ from box_auto.utils import (
     MISSION_DATA,
     BOX_AUTO_DIR,
     WS,
-    find_and_extract_non_matching,
     get_uuid_mapping,
     read_sheet_data,
 )
@@ -192,23 +187,26 @@ def mission_link_for_codename(codename: str) -> str:
 
 # ─── GEOPY SETUP (FIXES YOUR CRASH) ─────────────────────────────────────────
 # Your geopy version asserts: error_wait_seconds >= min_delay_seconds.
-# If min_delay_seconds=1 and error_wait_seconds defaults to 0, it crashes at import.
-_GEOL = Nominatim(user_agent="gpx_viewer")
+_REVERSE = None  # geopy's rate-limited Nominatim lookup, made on the first lookup (only with --reverse-geocode)
 
 
-def _reverse_impl(query):
-    # Ensure bounded runtime; RateLimiter will call this
-    return _GEOL.reverse(query, exactly_one=True, timeout=REVERSE_GEOCODE_TIMEOUT_S)
+def _reverse(query):
+    global _REVERSE
+    if _REVERSE is None:
+        from geopy.geocoders import Nominatim
+        from geopy.extra.rate_limiter import RateLimiter
 
-
-_REVERSE = RateLimiter(
-    _reverse_impl,
-    min_delay_seconds=REVERSE_GEOCODE_MIN_DELAY_S,
-    error_wait_seconds=REVERSE_GEOCODE_ERROR_WAIT_S,  # MUST be >= min_delay_seconds
-    max_retries=REVERSE_GEOCODE_MAX_RETRIES,
-    swallow_exceptions=True,
-    return_value_on_exception=None,
-)
+        geolocator = Nominatim(user_agent="gpx_viewer")
+        # If min_delay_seconds=1 and error_wait_seconds defaults to 0, RateLimiter asserts.
+        _REVERSE = RateLimiter(
+            lambda q: geolocator.reverse(q, exactly_one=True, timeout=REVERSE_GEOCODE_TIMEOUT_S),
+            min_delay_seconds=REVERSE_GEOCODE_MIN_DELAY_S,
+            error_wait_seconds=REVERSE_GEOCODE_ERROR_WAIT_S,  # MUST be >= min_delay_seconds
+            max_retries=REVERSE_GEOCODE_MAX_RETRIES,
+            swallow_exceptions=True,
+            return_value_on_exception=None,
+        )
+    return _REVERSE(query)
 
 
 # ─── BASIC HELPERS ──────────────────────────────────────────────────────────
@@ -315,6 +313,8 @@ def basemap_layers() -> Tuple[str, str, str, str, str, str, str, str, str, str]:
 
 # ─── GOOGLE SHEETS UTILS ────────────────────────────────────────────────────
 def read_gspread_row(mission_id: str):
+    import gspread  # only --update-sheet writes to the sheet
+
     gc = gspread.service_account(
         filename=Path(BOX_AUTO_DIR) / "../.." / ".secrets/halogen-oxide-451108-u4-67f470bcc02e.json",
     )
@@ -339,6 +339,8 @@ def read_gspread_row(mission_id: str):
 
 
 def write_stats_to_sheet(gs: dict, stats: dict) -> None:
+    import gspread
+
     ws = gs["worksheet"]
     row_idx = gs["row_index"]
     headers = ws.row_values(1)
@@ -365,6 +367,9 @@ def write_stats_to_sheet(gs: dict, stats: dict) -> None:
 # ─── STATS / GPX BUILDERS ───────────────────────────────────────────────────
 def load_stats_optional(mission_id: str) -> dict:
     stats_file = Path(MISSION_DATA) / f"{mission_id}_cpt7_ie_{MODE}_statistics.json"
+    if not stats_file.is_file():  # a merged working copy keeps the recording's own name on the IE files
+        found = sorted(Path(MISSION_DATA).glob(f"*_cpt7_ie_{MODE}_statistics.json"))
+        stats_file = found[0] if len(found) == 1 else stats_file
     try:
         with open(stats_file, "r") as fh:
             obj = json.load(fh)
@@ -490,7 +495,7 @@ def _reverse_geocode_safe(lat: float, lon: float):
     if not ENABLE_REVERSE_GEOCODING:
         return None
     try:
-        return _REVERSE((lat, lon))
+        return _reverse((lat, lon))
     except Exception:
         return None
 
@@ -778,6 +783,8 @@ function toggleElev() {
 
 # ─── KLEINKRAM REMOTE HELPERS ───────────────────────────────────────────────
 def select_best_remote_bag(mission_uuid_release: str, patterns: list[str], min_mib: float) -> Optional[str]:
+    import kleinkram  # only --batch downloads remote missions
+
     candidates = kleinkram.list_files(mission_ids=[mission_uuid_release], file_names=patterns)
     candidates = [f for f in candidates if (f.size / 1024 / 1024) > min_mib]
     if not candidates:
@@ -787,6 +794,8 @@ def select_best_remote_bag(mission_uuid_release: str, patterns: list[str], min_m
 
 
 def download_remote_files(mission_uuid_release: str, file_names: Iterable[str], dest: Path) -> None:
+    import kleinkram
+
     kleinkram.download(
         mission_ids=[mission_uuid_release],
         file_names=list(file_names),
@@ -838,6 +847,11 @@ def process_one_mission(
             _log_orange(mission_id, "SHEET", f"lookup failed: {exc} (continuing without sheet row)")
             gs_info = None
 
+    if gs_info is None:
+        from box_auto.utils import mission_registry
+
+        _key, entry = mission_registry.entry_for(MISSION_DATA)
+        codename = _normalize_codename((entry or {}).get("sheet_2024", {}).get("abbreviated", "")).strip("- ") or "Unknown"
     info_link = mission_link_for_codename(codename)
     _log(mission_id, "LINK", f"info_link={info_link}")
 
@@ -965,8 +979,12 @@ def process_one_mission(
 # ─── MODES ──────────────────────────────────────────────────────────────────
 def run_interactive() -> int:
     _log("INTERACTIVE", "START", "resolve local bag + mission id")
-    bag_path = Path(get_bag(GPS_PATTERN, directory=MISSION_DATA))
-    mission_id = find_and_extract_non_matching(MISSION_DATA, GPS_PATTERN)
+    # The working copy's own solution only (ie_processing_report/ keeps IE's internal copies under the same pattern).
+    found = sorted(Path(MISSION_DATA).glob(GPS_PATTERN))
+    if len(found) != 1:
+        raise FileNotFoundError(f"Expected one {GPS_PATTERN} in {MISSION_DATA}, found {[p.name for p in found]}")
+    bag_path = found[0]
+    mission_id = bag_path.name[: -len(GPS_PATTERN) + 1]
     _log(mission_id, "START", f"local bag resolved: {bag_path}")
 
     notes: List[str] = []
