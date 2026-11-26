@@ -1,32 +1,22 @@
-import gspread
-import pathlib
-from box_auto.utils import BOX_AUTO_DIR
+import json
 
 
-def read_sheet_data(spreadsheet_id, sheet_name_topic="topic_overview", sheet_name_mission="mission_overview"):
+def read_sheet_data(spreadsheet_id=None, sheet_name_topic="topic_overview", sheet_name_mission="mission_overview"):
     """
-    Reads and processes data from a Google Sheet containing topic and mission information.
-
-    Args:
-        spreadsheet_id (str): The ID of the Google Spreadsheet.
-        sheet_name_topic (str): Name of the worksheet containing topic data.
-        sheet_name_mission (str): Name of the worksheet containing mission data.
+    The 2024 Google sheet's topic and mission tables, read from the repository instead of the sheet: the mission
+    registry's sheet_2024 rows (box_auto/cfg/missions.yaml) and cfg/topic_overview_2024.json, both downloaded from the
+    sheet on 2026-11-09. Nothing goes online; the arguments stay for the 2024 callers.
 
     Returns:
-        tuple: (topic_data, mission_data) - Processed topic and mission information.
+        tuple: (topic_data, mission_data) - as parse_topic_rows / parse_mission_rows gave them from the live sheet.
     """
-    # Authenticate using service account credentials
-    gc = gspread.service_account(
-        filename=pathlib.Path(BOX_AUTO_DIR) / "../.." / ".secrets/halogen-oxide-451108-u4-67f470bcc02e.json"
-    )
+    from box_auto.utils import mission_registry
 
-    # Open the Google Sheet using the provided spreadsheet ID
-    sheet = gc.open_by_key(spreadsheet_id)
-    worksheet = sheet.worksheet(sheet_name_topic)
-
-    topic_data = parse_topic_rows(worksheet.get_all_values("A:G"))
-    worksheet = sheet.worksheet(sheet_name_mission)
-    mission_data = parse_mission_rows(worksheet.get_all_values("A:AD"))
+    if (sheet_name_topic, sheet_name_mission) != ("topic_overview", "mission_overview"):
+        raise ValueError("Only the topic_overview and mission_overview worksheets are kept in the repository")
+    rows = json.loads((mission_registry.REGISTRY.parent / "topic_overview_2024.json").read_text())["rows"]
+    topic_data = parse_topic_rows(rows)
+    mission_data = {name: dict(entry["sheet_2024"]) for name, entry in mission_registry.load().items() if "sheet_2024" in entry}
     return topic_data, mission_data
 
 
@@ -64,6 +54,10 @@ def parse_mission_rows(rows):
         if not row or not any(str(v).strip() for v in row):
             continue
         mission = str(row[0]).strip()
+        # The sheet's labelled totals row is not an unnamed recording. Other
+        # populated rows without a mission identifier must still fail.
+        if not mission and any(str(value).strip() == "VALID MISSIONS" for value in row[1:]):
+            continue
         if not mission or mission in result:
             raise ValueError("Missing or duplicate mission identifier: " + mission)
         values = list(row[1:]) + [""] * len(keys)

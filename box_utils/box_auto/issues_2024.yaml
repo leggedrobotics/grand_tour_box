@@ -1,0 +1,277 @@
+# Ledger of known issues in the 2024 GrandTour data (raw 2024 bags and the 2024 release on Kleinkram / Hugging Face).
+# One entry per issue. Keep it current: add new findings, change `status` when something is fixed or released.
+#
+# status:   open        - wrong in the data, no fix applied yet
+#           fix_ready   - a fix exists (tool/code), not yet applied to the 2024 data / release
+#           partial     - fixed for some missions only (see `fixed_in`)
+#           to_check    - seen in 2025-26 data or one 2024 mission; not yet checked across 2024
+#           accepted    - a limit of the data; documented, nothing to fix
+#           fixed       - fixed in every affected 2024 mission and in the release
+# Not a processing input (outside cfg/, so it does not change the processing code fingerprint).
+
+issues:
+  - id: alphasense_cam1_cam3_frame_swap
+    title: Alphasense cam1 and cam3 carry each other's frame names
+    status: open
+    affects: all 2024 recordings (raw nuc_alphasense bags; release camera_info + images of public missions not re-fixed)
+    what: >
+      /gt_box/alphasense_driver_node/cam1/... headers say alphasense_front_left, cam3 says alphasense_front_center.
+      It is the other way round: cam1 = front_center, cam3 = front_left. Images, intrinsics and TF are right;
+      only the header frame_id is wrong. 2025-26 recordings are correct (driver fixed).
+    evidence: >
+      Leica Heerbrugg 2024-11-25-14-01-49: surveyed targets fit cam3 at 4.3 px as front_left vs 9.7 px as front_center
+      (cam1 likewise); with the header names the targets are 46 mm off. merged/_claude_scratch/leica/proof_final/
+    fix: >
+      scripts/camera/alphasense_fix_frame_id_color.py (FRAME_ID_MAP) rewrites *_nuc_alphasense_color.bag; used in 2025-04
+      by box_kleinkram/run_fix_alphasense.py on pub_ missions' _color bags. Not a processing stage, and color_correction.py
+      keeps the wrong names, so a 2024 mission processed from raw keeps the swap.
+    todo:
+      - make the frame-name fix part of the alphasense_color stage for 2024 recordings (dashboard 1.057, needs a go)
+      - list which 2024 public missions already got the 2025-04 fix and which did not
+    found: 2026-11-16
+
+  - id: ie_attitude_euler_order
+    title: IE TC orientation composed in the wrong Euler order (roll before pitch)
+    status: partial
+    affects: every 2024 release IE TC bag (/boxi/inertial_explorer/tc/odometry, pose_with_cov, gps_path, robot_heading, TF)
+    what: >
+      NovAtel applies heading, then pitch, then roll (ZYX in FRD). The 2024 export applied roll before pitch.
+      Positions and navsatfix are right; orientation, body twist, TF translation and robot heading are off.
+      ETH-1 up to 3.0 deg, EIG2 up to 5.5 deg, SPX-3 max 0.71 deg (median 0.004), dubendorf_1 max 0.15 deg.
+    evidence: box PR #1203; gyro agrees with the corrected order in 87/89 windows (ETH-1) and 89/89 (EIG2)
+    fix: >
+      Exporter fixed locally (export_gps_gt_trajectory_bag.py, uncommitted). scripts/cpt7/fix_ie_attitude.py corrects an
+      existing release bag from its own tc/raw (refuses unknown or already-fixed bags).
+    fixed_in: ["ETH-1 (merged/ie_attitude_fix/eth1/, sent on request; not re-uploaded)"]
+    todo:
+      - run fix_ie_attitude.py on every 2024 release IE TC bag and re-release
+    found: 2026-11-14
+
+  - id: cpt7_box_rotation_0p86
+    title: 0.86 deg rotation between the CPT7/IE frame and the box sensors
+    status: to_check
+    affects: EIG2 (2024-11-03-13-59-54); other missions in the same calibration window unknown
+    what: >
+      After the attitude fix a constant rotation of ~0.86 deg (rotvec -0.7, 0, -0.5 deg) remains between cpt7_imu and both
+      Hesai and cameras. Fits the box calibration's IMU part being from 2024-12-06 (new_1), a month after EIG2.
+      Not seen at Leica 2024-11-25 (<= 0.17 deg), so not every mission.
+    evidence: /media/tutuna/X10/jetfast_datasets/grandtour_eig2_attfix_20261115/ (correcting it halves the Hesai residual, 44 -> 21.5 mm)
+    related_2025_26: >-
+      2026-11-23: in all 2025-26 deployments (ETNA, Oxford, Chiyun/Dübendorf) the camera/lidar group sits 0.74° from the
+      CPT7 relative to tf_static_metadata_new_8 (rotvec -0.71, +0.08, -0.19 deg, box axes), the other IMUs 0.17-0.83°;
+      measured on the Oxford camera-IMU recording + 9 missions + lidar map tests, fixed there in tf_static_metadata_new_9.
+      Same direction as EIG2's (-0.7, 0, -0.5). 2024 missions are not on the SSD, so the 2024 windows are untested.
+    todo:
+      - measure it per 2024 mission (Hesai/cameras vs IE), then decide whether to correct per calibration window (dashboard 19.5)
+      - tools for that: merged/_claude_scratch/oxford_calib_eval/tools (cam_imu.py, imu_imu.py, lidar_tilt_tests.py map, ab_score.py)
+    found: 2026-11-15
+
+  - id: camera_info_one_window_off
+    title: Release camera_info from a different calibration window than the release TF
+    status: to_check
+    affects: EIG2 Alphasense front (camera_info = calibration new_2, TF = new_1); others unknown
+    what: Intrinsics and extrinsics in the release come from neighbouring calibration windows. Harmless on EIG2.
+    todo: [check every 2024 release mission for camera_info vs TF window]
+    found: 2026-11-15
+
+  - id: zed_right_p3_baseline_twice
+    title: ZED right camera_info keeps P[3] = -fx*B and the right optical frame
+    status: open
+    affects: 2024 release ZED right camera_info
+    what: The stereo baseline is applied twice when projecting into the right image with TF (lidar overlays off by the baseline).
+    evidence: box issue #1181 (open)
+    fix: the current replay (zed_calibration.py) writes P[3] = 0; the 2024 release was not redone
+    todo: [re-export 2024 ZED camera_info]
+    found: 2026-11-08
+
+  - id: zed_depth_principal_point
+    title: ZED depth ~30 px off the RGB image
+    status: fix_ready
+    affects: 2024 release ZED depth
+    what: >
+      The depth camera_info principal point was not rotated with the 180 deg flipped image (~30 px); depth made with SDK
+      intrinsics while RGB used our recalibration adds ~2 px.
+    evidence: dataset issue #25; verified on dubendorf_1 (new replay depth-RGB 0.1/-1.8 px)
+    fix: mount_replay in the current ZED replay rotates the SDK camera_info and ties depth to the right camera
+    todo: [re-run the ZED replay for 2024 missions and re-release depth]
+    found: 2026-11-08
+
+  - id: ie_twist_angular_zero
+    title: IE TC odometry twist.angular is all zero
+    status: open
+    affects: all 2024 release IE TC odometry
+    evidence: dataset issue #28
+    todo: [fill body rates in the exporter, re-export]
+    found: 2026-11-08
+
+  - id: ie_overconfident_runaways
+    title: IE TC overconfident in places; runaways at the end of solutions
+    status: open
+    affects: e.g. trim-1 (1.7 m off at reported sigma 2-5 cm); end of several solutions
+    what: Velocity axis order and zero covariance (also in #1202) are fixed in the current export; these two are not.
+    evidence: box issue #1202
+    todo: [cut the end-of-solution runaways; flag epochs where IE disagrees with its own sigma]
+    found: 2026-11-08
+
+  - id: hdr_rolling_shutter_row_time
+    title: HDR stamps are one time for the whole rolling-shutter frame
+    status: open
+    affects: all 2024 HDR cameras (ISX021)
+    what: >
+      Row v is exposed at trigger + (40 + v) * 23.8 us, 11 ms exposure. Raw 2024 stamps = v4l2 buffer time
+      (trigger + 14.2-15.2 ms); the processed dataset uses the middle row only, so top/bottom rows are +-15 ms off
+      (1-5 px while turning).
+    evidence: Leica check, merged/_claude_scratch/leica/proof_final/ (row timing leaves +0.2 ms)
+    todo: [document the row-time model in the release (or provide per-row times)]
+    found: 2026-11-16
+
+  - id: alphasense_principal_points
+    title: Alphasense/HDR principal points off by a few px
+    status: to_check
+    affects: seen on one 2024 mission (Leica 2024-11-25-14-01-49)
+    what: Alphasense front ~ +5/-1 px (0.1-0.5 deg pointing); correcting them took the targets from 23 to 7 mm.
+    todo: [check on more 2024 missions before changing any calibration]
+    found: 2026-11-16
+
+  - id: ie_frame_wgs84_at_epoch
+    title: IE positions are WGS84 at the data epoch, not ETRS89/LV95
+    status: accepted
+    affects: all IE TC navsatfix / raw positions
+    what: >
+      gnss_process.py runs IE with -procdatum WGS84; the SmartNet base (CHTRF95/ETRS89) is converted to WGS84 at the
+      data epoch: ~0.9 m north-east of LV95. Heights are ellipsoidal.
+    todo: [state the frame and epoch in the release documentation]
+    found: 2026-11-15
+
+  - id: snow1_prism_ice1_ie
+    title: SNOW-1 prism unusable (total station tilted in snow); ICE-1 poor IE
+    status: accepted
+    evidence: dataset issues #30, #31; box #1202
+    todo: [mark both in the release notes]
+    found: 2026-11-08
+
+  - id: release_packaging
+    title: Release packaging faults
+    status: open
+    what: a mission missing on Hugging Face (dataset #21); bad zarr .zgroup (#22); tf.yaml differs from the website PDF (#32)
+    found: 2026-11-08
+
+  - id: heading2_not_released
+    title: Dual-antenna GNSS heading (HEADING2) not in the release
+    status: accepted
+    what: >
+      The release heading is IE's fused heading. IE did not use HEADING2 (HEADING_UPDATE off in gnss_process.py).
+      The raw nuc_cpt7.bag has it at 1 Hz. SPX-3 check: heading2 - IE median +0.24 deg, p95 1.56 deg.
+      All 2024 logs (2026-11-24, against regenerated TC v2): HEADING2 - TC heading +0.31 deg median over the good
+      missions (-0.04..+0.63), residual/sigma 0.92; consistent with a ~3 mm lateral antenna offset on the 0.58 m
+      baseline or a small IMU yaw misalignment. HEADING2 is in grandtour_2024_gnss/ bags.
+      EXPLAINED 2026-11-24 by the prism test: the measured baseline has a 3.0 mm sideways component (0.303 deg); tc
+      heading is right.
+    todo: [add HEADING2 to the release only if users ask; SPX-3 CSV exists in merged/_claude_scratch/spx3/send/]
+    found: 2026-11-20
+
+  - id: ant2_lever_arm
+    title: Back (secondary) antenna is 10 mm further forward than CAD; receiver config 19 mm off
+    status: open
+    affects: 2024 TF cpt7_antenna_back (CAD -0.4404, 0.0361 left, 0.0489 up); receiver ANT2 config -0.4490 m
+    what: >
+      Measured 2026-11-24 (total station vs GNSS-only RTK, 11 missions): back antenna phase centre in cpt7_imu FRD
+      (-430.2, -37.6, -37.4) +- (3.3, 5.3, 6.0) mm vs CAD (-440.4, -36.1, -48.9). Front antenna (143.0, -34.6, -185.5)
+      +- (2.6, 5.3, 6.0) vs CAD (139.2, -36.1, -193.3): CAD good to ~4 mm horizontally (tc lever arm valid). Baseline
+      back-front (-573.2, -3.0, +148.0) mm, 592.0 mm, turned 0.303 deg: explains HEADING2 - tc = +0.31 deg.
+    evidence: SSD grandtour_2024_ie_tc/antenna_offsets_prism_test/ (README, antenna_offsets_2024.json)
+    todo: [use the measured back antenna in any 2024 TF / heading use; front lever arm change (+3.8 fwd, 7.8 mm lower) only with a v3 TC run (needs a go)]
+    found: 2026-11-15
+
+  - id: prism_frame_2024_urdf
+    title: 2024 prism in the raw tf_static (URDF) is 5.8 cm too low; the release TF and the calibration are right
+    status: accepted
+    affects: only users of the raw 2024 tf_static (box_base -> prism 0.30328, -0.0365, -0.17646) or of the Hugging Face tf.yaml (no prism frame)
+    what: >
+      The release TF bags (tf_model, tf_minimal) carry the camera-calibrated prism box_base -> prism (308.84, -38.31,
+      -234.94) mm = calibration_latest.yaml (checked SPX-3, EIG-2). The total station confirms it relative to both GNSS
+      antennas (2026-11-24, 11 missions). The Hugging Face metadata tf.yaml has no prism (and no antenna) frame.
+    evidence: SSD grandtour_2024_ie_tc/antenna_offsets_prism_test/ (README, ERRATA_2026-11-25.md, release_tf_prism.json)
+    todo: [add the prism frame to the Hugging Face tf.yaml if the release is touched]
+    found: 2026-11-24
+
+  - id: ie_tc_regenerated_local_bases
+    title: 2024 IE TC regenerated from the recovered receiver logs and local 1 s base RINEX (not in the release)
+    status: fix_ready
+    affects: 49 recordings with a receiver log + 4 fragments; no log for leica-2, sbb-1/2; con-1..4 never
+    what: >
+      IE 10 CLI tc with -basefile1/-basecoord1 (base position = whole-day IE PPP, ITRF2020 at the epoch = CHTRF95
+      + E0.676 N0.647 U-0.010 m), nearest base checked against a second base. v1 let IE solve the lever arm (per-mission
+      estimates scatter 2-8 cm; their median is CAD within 3 mm horizontally); v2 fixes it to CAD (-0.0361, 0.1392, 0.1933 RFU):
+      23 good, 6 check, 11 fair, 9 poor, 4 no solution (ICE-1, RIV-1, HOB-1, ARC-7 cannot align). Good missions agree
+      with the release to a median 3.8 cm (v1 7.3 cm). v3 (2026-11-25) fixes it to the total-station measurement
+      (-0.0346, 0.1430, 0.1855 RFU) and is the one to use: 0.9 cm from v2 on every good run; 23 good, 6 check, 10 fair,
+      10 poor (KAB-2 float-only, unreliable in all versions), 4 no solution. The release itself runs away by metres on
+      HOB-2, KAB-2, LMB-2.
+    evidence: SSD grandtour_2024_ie_tc/v3_measured_lever_arm/ (README, summary); v2 in v2_fixed_lever_arm/; v1 in runs/
+    todo: [decide whether the release IE TC bags are re-exported from v3 (needs a go)]
+    found: 2026-11-24
+
+  - id: gnss_only_products_2024
+    title: GNSS-only products (RTK front/back, receiver position, single point, HEADING2) were never released
+    status: fix_ready
+    affects: all 2024 recordings with a receiver log (49 + 4 fragments)
+    what: >
+      Made 2026-11-24 for the GNSS handover: <recording>_cpt7_gnss.bag with /boxi/gnss/... topics, RINEX per antenna
+      (the back antenna is ASCII RANGECMP_1 in the log, which novatel_gnss.py does not read), base RINEX, IE projects,
+      gnss_metadata.yaml, acceptance checks against TC v2. Back antenna disconnected on 1 Oct 2024 (eth-1, eth-3).
+    evidence: SSD grandtour_2024_gnss/ (README, summary)
+    todo: [upload to kleinkram only with a go; port the back-antenna decoder and -basefile1 to the repository with a go]
+    found: 2026-11-24
+
+  # Seen in 2025-26 data; not yet checked on 2024
+  - id: stim_slips_2024
+    title: STIM clock slips (2 ms steps) not looked for in 2024 recordings
+    status: to_check
+    what: >
+      2025-26 had 13 slips in 12 recordings (one 6-10 ms stamp gap each, plus slips before the start). The 2024 release
+      used one constant per mission (stim320-imu_mean, now in cfg/missions.yaml) and never looked for slips.
+    todo: [run the slip check (STIM vs ADIS) on the 2024 raw STIM bags]
+
+  - id: adis_scale_truncation_2024
+    title: ADIS IIO scale truncated to 9 decimals
+    status: to_check
+    what: Seen in 2025-26 (gyro x0.901, accel x0.989); update_imu_intrinsics now detects and rescales. 2024 release not checked.
+    todo: [check 2024 ADIS bags for the truncated scale grid]
+
+  - id: hesai_yaw_2024
+    title: Hesai yaw -0.40 deg vs Livox
+    status: to_check
+    what: Measured in all three 2025-26 deployments (calibration tf_static_metadata_new_8); corrected there in the public TF only.
+    todo: [check Hesai vs Livox (deskewed) on 2024 missions]
+
+  - id: zed_frame_time_convention
+    title: ZED SDK frame time 35-50 ms before the image content
+    status: to_check
+    what: Exposure-dependent (bright 36-50 ms, caves 12-17 ms); applies to every ZED recording. Dataset-wide decision (dashboard 6.5).
+    todo: [decide the convention, then measure 2024 ZED delays]
+
+  - id: ap20_static_samples_in_cut
+    title: AP20 static start/end prism samples inside the release cut
+    status: to_check
+    what: The AP20 measures a static prism at start and end (designed check, not outliers); the release cut must leave them out.
+    todo: [check the 2024 release prism_position for start/end static samples]
+
+  - id: depth_camera_tilts_2024
+    title: ANYmal depth camera tilts
+    status: to_check
+    what: 2025-26 needed 9 roll/pitch corrections (up to 2.8 deg, cfg/extrinsic_corrections.yaml). 2024 not measured.
+    todo: [run estimate_depth_extrinsics.py on 2024 missions]
+
+  - id: dlio_heading_under_cpu_load
+    title: DLIO loses its heading when the computer is busy during its real-time replay
+    status: to_check
+    affects: any DLIO trajectory made while other heavy jobs ran (2024 release DLIO frames/odometry unknown)
+    what: >
+      DLIO replays at rate 1 on all cores (OpenMP) and keeps 3 s of IMU. With far more busy threads than cores it falls
+      behind; scans more than 3 s late are integrated without IMU ("Bad time sync between LiDAR and IMU!" in its log) and
+      its yaw parts from IE; scans still queued at the end are dropped. Seen on dubendorf_3 (2026-11-16) and dubendorf_2
+      (2026-11-21); reproduced with 96 busy threads; fixed in the ledger (other stages at nice 19).
+    evidence: merged/_claude_scratch/pipeline_latency/dlio_load/ (load tests); d2_rerun/ (runs)
+    todo: [check the 2024 DLIO outputs for missing scans and their yaw against IE TC (dlio_heading.py)]
+    found: 2026-11-21
