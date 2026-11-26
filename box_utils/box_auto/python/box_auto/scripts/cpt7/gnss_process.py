@@ -20,17 +20,45 @@ def main(argv=None):
     parser.add_argument(
         "--processing-interval",
         type=float,
-        default=0.05,
-        help="Processing interval in seconds, including retries (default: 0.05 / 20 Hz)",
+        default=None,
+        help="Processing interval in seconds, including retries (default: 0.05 / 20 Hz for the INS modes tc, lc, ppptc; "
+             "1.0, the observation rate, for the GNSS-only modes dgps and ppp)",
     )
+    parser.add_argument(
+        "--modes", nargs="+", choices=["ppptc", "tc", "lc", "ppp", "dgps"],
+        default=["ppptc", "tc", "lc", "ppp", "dgps"],
+        help="Processing modes to run; use --modes tc for a SmartNet correction test",
+    )
+    parser.add_argument(
+        "--max-attempts", type=int,
+        help="Limit attempts per mode; default is eight for tc and one for other modes",
+    )
+    # A local base station instead of IE's SmartNet download (GNSS handover 6.1): the numbered options; the un-numbered
+    # -basefile is silently ignored by IE, which then downloads a far station. The coordinate is the antenna reference
+    # point (latitude, longitude, ellipsoidal height in -procdatum); IE takes the antenna model from the RINEX header
+    # unless --base-antenna names one. dgps and the INS modes use it; ppp has no base.
+    parser.add_argument("--base-rinex", help="Base station RINEX (covering the receiver log) instead of the SmartNet download")
+    parser.add_argument("--base-coord", nargs=3, type=float, metavar=("LAT", "LON", "HEIGHT"),
+                        help="Base antenna reference point (degrees, degrees, ellipsoidal height in m); default: IE's PPP of the base")
+    parser.add_argument("--base-antenna", help="Base antenna model (IE's name, e.g. 'LEIAR25 LEIT'); default: from the RINEX header")
+    parser.add_argument("--base-height", type=float, help="Base antenna height above the reference point (m)")
+    parser.add_argument("--rover-rinex", help="GNSS-only modes only: process this RINEX (e.g. the back antenna's) as the rover "
+                                              "instead of the receiver log; outputs go to ie/<mode>_rover/")
     args = parser.parse_args(argv)
-    if not math.isfinite(args.processing_interval) or args.processing_interval <= 0:
+    if args.processing_interval is not None and (not math.isfinite(args.processing_interval) or args.processing_interval <= 0):
         parser.error("--processing-interval must be positive")
+    if args.base_coord and not args.base_rinex:
+        parser.error("--base-coord needs --base-rinex")
+    if args.rover_rinex and set(args.modes) - {"dgps", "ppp"}:
+        parser.error("--rover-rinex is for the GNSS-only modes (dgps, ppp)")
+    gnss_only = ("dgps", "ppp")
+    if args.max_attempts is not None and args.max_attempts < 1:
+        parser.error("--max-attempts must be positive")
     print("CLI REFERENCE: https://docs.novatel.com/Waypoint/Content/Appendix/WPGCMD.htm")
 
     execution_results = []
 
-    for PROCMODE in ["ppptc", "tc", "lc", "ppp", "dgps"]:
+    for PROCMODE in dict.fromkeys(args.modes):
         for EXP_PROFILE in ["GrandTour-LocalFrame-extended"]:
             # Ensure the /ie/ directory exists
             ie_path = Path(MISSION_DATA) / "ie"
@@ -63,8 +91,11 @@ def main(argv=None):
             if not success:
                 raise ValueError("Failed to retrieve LOG file from /ie/ directory.")
 
-            max_retries = 8 if PROCMODE == "tc" else 1
-            procInterval = args.processing_interval
+            max_retries = args.max_attempts if args.max_attempts is not None else (8 if PROCMODE == "tc" else 1)
+            procInterval = args.processing_interval if args.processing_interval is not None else (1.0 if PROCMODE in gnss_only else 0.05)
+            tag = PROCMODE + ("_rover" if args.rover_rinex else "")
+            rover = Path(args.rover_rinex).resolve() if args.rover_rinex else Path(log_file)
+            local_base = bool(args.base_rinex) and PROCMODE != "ppp"
             attempt = 0
             success = False
 
@@ -72,26 +103,40 @@ def main(argv=None):
                 attempt += 1
 
                 # Set up paths again in case needed per retry
-                PROC_PATH = Path(MISSION_DATA) / "ie" / PROCMODE
+                PROC_PATH = Path(MISSION_DATA) / "ie" / tag
                 PROJ = PROC_PATH / f"ie_{PROCMODE}.proj"
-                OUTPUT = Path(MISSION_DATA) / "ie" / f"output_{PROCMODE}_{EXP_PROFILE}.txt"
-                IE_API_KEY = os.environ["IE_API_KEY"]
+                OUTPUT = Path(MISSION_DATA) / "ie" / f"output_{tag}_{EXP_PROFILE}.txt"
+                IE_API_KEY = None if local_base or PROCMODE == "ppp" and args.base_rinex else os.environ["IE_API_KEY"]
                 PROJ.parent.mkdir(parents=True, exist_ok=True)
 
                 cmd = "./WPGCMDIMU "
-                cmd += f'-remfile "{log_file}" '
+                cmd += f"-remfile {shlex.quote(str(rover))} "
+                if args.rover_rinex:
+                    cmd += "-remtype GPS_RINEX "
                 cmd += f"-procmode {PROCMODE} "
                 cmd += f"-proccfg {PROJ} "
                 cmd += '-procprofile "SPAN Pedestrian (CPT7-HG4930)" '
-                cmd += "-downloadbase 1 50 "
-                cmd += "-snserver ch-xpos.nrtk.eu "
-                # cmd += "-snserver uk-xpos.nrtk.eu " # For UK server
+                if local_base:
+                    cmd += f"-basefile1 {shlex.quote(str(Path(args.base_rinex).resolve()))} "
+                    if args.base_coord:
+                        cmd += "-basecoord1 {:.9f} {:.9f} {:.4f} ".format(*args.base_coord)
+                    if args.base_antenna:
+                        cmd += f"-baseant1 {shlex.quote(args.base_antenna)} "
+                    if args.base_height is not None:
+                        cmd += f"-baseht1 {args.base_height} "
+                elif IE_API_KEY is not None:
+                    cmd += "-downloadbase 1 50 "
+                    # cmd += "-snserver ch-xpos.nrtk.eu "
+                    cmd += "-snserver uk-xpos.nrtk.eu "  # For UK server
                 cmd += "-procdatum WGS84 "
                 cmd += f"-procint {procInterval} "
                 cmd += "-procdata L1L2 "
-                cmd += "-snusername RSL_02 "
-                # cmd += "-snusername RSL_03 " # For UK server
-                cmd += f"-snpassword {shlex.quote(IE_API_KEY)} "
+                if PROCMODE in gnss_only:
+                    cmd += "-procdir both "  # forward and reverse combined
+                if IE_API_KEY is not None:
+                    # cmd += "-snusername RSL_02 "
+                    cmd += "-snusername RSL_03 "  # For UK server
+                    cmd += f"-snpassword {shlex.quote(IE_API_KEY)} "
                 cmd += f"-expprofile1 {EXP_PROFILE} "
                 cmd += "-expsrc1 epochs "
                 cmd += "-expkml on "
@@ -112,7 +157,7 @@ def main(argv=None):
                 else:
                     os.chdir(f"/home/{username}/ie_turcan/waypoint_ie_10_00_1206/bin")
 
-                print(cmd.replace(shlex.quote(IE_API_KEY), "<redacted>"))
+                print(cmd.replace(shlex.quote(IE_API_KEY), "<redacted>") if IE_API_KEY else cmd)
                 results = subprocess.run(
                     shlex.split(cmd),
                     input="y\n",
@@ -121,11 +166,17 @@ def main(argv=None):
                     text=True,
                 )
 
+                # The CLI can echo connection details. Redact its output before
+                # persisting logs, as well as redacting our command display.
+                if IE_API_KEY:
+                    results.stdout = results.stdout.replace(IE_API_KEY, "<redacted>")
+                    results.stderr = results.stderr.replace(IE_API_KEY, "<redacted>")
+
                 # Log output
                 logging.info("STDOUT:\n%s", results.stdout)
                 logging.info("STDERR:\n%s", results.stderr)
 
-                log_filename = Path(MISSION_DATA) / "ie" / PROCMODE / f"{PROCMODE}_terminal_logs_attempt{attempt}.txt"
+                log_filename = PROC_PATH / f"{PROCMODE}_terminal_logs_attempt{attempt}.txt"
                 with open(log_filename, "w") as f:
                     f.write("STDOUT:\n")
                     f.write(results.stdout)
@@ -146,6 +197,16 @@ def main(argv=None):
                 if results.returncode == 0:
                     success = True
                     execution_results.append(status)
+                    import json  # which base and rover this solution used (handover 6.1: record it)
+                    (PROC_PATH / "base_used.json").write_text(json.dumps(dict(
+                        mode=PROCMODE, rover=str(rover), rover_is_rinex=bool(args.rover_rinex), procint_s=procInterval,
+                        base="none (ppp)" if PROCMODE == "ppp" else ("local RINEX" if local_base else "SmartNet download (IE)"),
+                        base_rinex=str(Path(args.base_rinex).resolve()) if local_base else None,
+                        base_coordinate_llh=list(args.base_coord) if local_base and args.base_coord else None,
+                        base_coordinate_source="given (antenna reference point)" if local_base and args.base_coord else
+                        ("IE's PPP of the base" if PROCMODE != "ppp" else None),
+                        base_antenna=args.base_antenna or ("from the base RINEX header" if local_base else None),
+                        base_height_m=args.base_height, procdatum="WGS84"), indent=1) + "\n")
                     break
                 else:
                     if "_ERROR_ No records were decoded" in results.stdout:
